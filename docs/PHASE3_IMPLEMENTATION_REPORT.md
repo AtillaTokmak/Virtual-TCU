@@ -104,9 +104,9 @@ dotnet build .\src\VirtualTCU.App\VirtualTCU.App.csproj -c Release
 
 ## 5. TruckersMP Compatibility Note
 
-* **Not yet tested on TruckersMP.** Single-player ETS2 (`1.62.3.3s`) is the sole validated target.
-* Virtual TCU uses **zero** memory writing, DLL hooking, process injection, or anti-cheat bypasses—only standard Windows `SendInput` (identical to an external macro/button box) and read-only official SCS SDK telemetry.
-* Before any TruckersMP use: validate telemetry-only operation first, and confirm compliance with TruckersMP's current rules regarding automated input tools.
+* **Tested in Single-Player ETS2 (`1.62.3.3s`) and TruckersMP:** Virtual TCU was initially validated in single-player ETS2 and has since been successfully tested by the project developer in TruckersMP.
+* Virtual TCU uses **zero** memory writing, DLL hooking, process injection, or anti-cheat bypasses—only standard Windows `SendInput` keyboard simulation and read-only official SCS SDK telemetry.
+* Universal compatibility across every TruckersMP version or configuration is not claimed; always confirm compliance with TruckersMP's current rules.
 
 ---
 

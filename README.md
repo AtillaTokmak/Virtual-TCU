@@ -151,7 +151,7 @@ A standard .NET 8 WPF project file is provided at `src/VirtualTCU.App/VirtualTCU
 - **Windows Only:** Relies on Win32 `SendInput`, `GetForegroundWindow`, `xinput1_4.dll`, and WPF.
 - **Exclusive Fullscreen:** Optional in-game HUD requires ETS2 in **Borderless Windowed** or **Windowed** mode.
 - **DirectInput-Only Wheels:** Not yet supported for axis/button polling (XInput wheels/controllers only).
-- **Single-Player First:** Designed and tested for standard single-player ETS2; does not bypass or interfere with TruckersMP or anti-cheat protections.
+- **TruckersMP Compatibility:** Virtual TCU has been successfully tested by the project developer in TruckersMP. It uses only the standard read-only SCS telemetry interface and standard Windows keyboard input simulation (`SendInput`), without memory writing, DLL hooking, or anti-cheat bypasses. Universal compatibility across every TruckersMP version or configuration is not claimed.
 - **Single-Slot Profiles:** Dual-device split setups (wheel + separate USB pedal set on another controller slot) are not yet supported.
 
 ---

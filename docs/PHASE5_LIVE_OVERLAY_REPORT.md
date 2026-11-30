@@ -43,7 +43,7 @@ New Phase 5 tests verified:
 
 ## 3. Launch, Emergency Disarm & Controlled Single-Player Live Test Procedure
 
-### Prerequisites (Single-Player ETS2 Only — Do NOT Test TruckersMP Yet)
+### Prerequisites (ETS2 Single-Player / Tested in TruckersMP)
 1. Launch **normal ETS2 single-player** in **Sequential** transmission mode.
 2. In ETS2 **Options → Keys & Buttons**:
    * Bind **Shift Up** → **Left Shift**
