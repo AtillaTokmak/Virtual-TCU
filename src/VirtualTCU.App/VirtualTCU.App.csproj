@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>VirtualTCU</RootNamespace>
+    <AssemblyName>VirtualTCU</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\VirtualTCU.Core\*.cs" LinkBase="Core" />
+    <Compile Include="..\VirtualTCU.Telemetry\*.cs" LinkBase="Telemetry" />
+    <Compile Include="..\VirtualTCU.Input\*.cs" LinkBase="Input" />
+    <Compile Include="..\VirtualTCU.Execution\*.cs" LinkBase="Execution" />
+  </ItemGroup>
+</Project>

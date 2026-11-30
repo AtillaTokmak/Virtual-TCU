@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "hardware": {
+    "deviceName": "Rampage V900-S",
+    "inputProtocol": "XInput",
+    "xinputSlot": 0,
+    "usbVid": "0x11FF",
+    "usbPid": "0x0511",
+    "pedalInnerDeadzone": 0.03,
+    "pedalOuterDeadzone": 0.02,
+    "paddleDebounceMs": 20,
+    "armGestureWindowMs": 200,
+    "armGestureHoldMs": 500
+  },
+  "telemetry": {
+    "provider": "BadgersScsTelemetryHub",
+    "endpointUrl": "http://127.0.0.1:38471/snapshot",
+    "staleTimeoutMs": 400
+  },
+  "shiftExecution": {
+    "dryRunMode": true,
+    "targetProcessName": "eurotrucks2",
+    "shiftUpScanCodeHex": "0x2A",
+    "shiftUpExtended": false,
+    "shiftUpComment": "Left Shift (0x2A). Zero driving-mode conflicts in controls.sii (referenced only in any_shift/camwalk_run). Bind Shift Up to Left Shift in ETS2 before live mode.",
+    "shiftDownScanCodeHex": "0x1D",
+    "shiftDownExtended": false,
+    "shiftDownComment": "Left Ctrl (0x1D). Zero driving-mode conflicts in controls.sii (referenced only in any_ctrl/camwalk_crou). Bind Shift Down to Left Ctrl in ETS2 before live mode.",
+    "pulseDurationMs": 40,
+    "minCommandIntervalMs": 150,
+    "verifyTimeoutMs": 700,
+    "maxConsecutiveMissedShifts": 3
+  },
+  "tcu": {
+    "startupArmed": false,
+    "defaultMode": "D",
+    "kickdownEnabled": true,
+    "manualOverrideTimeoutMs": 8000,
+    "manualModeAntiStallEnabled": true
+  }
+}
