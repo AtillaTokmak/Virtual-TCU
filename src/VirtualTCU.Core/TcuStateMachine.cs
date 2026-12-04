@@ -578,12 +578,15 @@ namespace VirtualTCU.Core
             // Upshift evaluation
             bool upshiftLocked = (_lastShiftDirection == ShiftDirection.Down && elapsed < cal.OppositeDirectionLockoutMs);
             bool retained = (nowMs < _throttleLiftRetentionUntilMs) || (nowMs < _kickdownRetentionUntilMs && throttle >= 0.65f);
+            bool hasPositiveDemandOrHighRpm = (throttle >= 0.05f) || (rpmNorm >= 0.82f);
 
             if (policy.AllowAutoUpshift
                 && !upshiftLocked && !retained
+                && hasPositiveDemandOrHighRpm
                 && tel.EngineGear < tel.ForwardGearCount
                 && tel.SpeedMps >= minSpeedMps
-                && rpmNorm >= upThreshold)
+                && rpmNorm >= upThreshold
+                && WouldUpshiftLandSafelyAboveDownshift(tel, tel.EngineGear + 1, cal))
             {
                 return IssueRequest(ShiftDirection.Up, tel.EngineGear, tel.EngineGear + 1,
                     string.Format("{0} upshift (RPM={1:F0}, norm={2:F2}>={3:F2})", Mode, tel.EngineRpm, rpmNorm, upThreshold),
@@ -608,6 +611,34 @@ namespace VirtualTCU.Core
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// Anti-hunting guard: predicts the landing RPM in targetGear (G+1) using learned gear ratios
+        /// (or conservative fallback) and prevents upshifting if the next gear would immediately drop
+        /// into or near the coast-downshift zone (causing 1-2, 2-3, 3-4, 4-5 hunting at low throttle).
+        /// </summary>
+        private bool WouldUpshiftLandSafelyAboveDownshift(TelemetrySnapshot tel, int targetGear, ModeCalibration cal)
+        {
+            float span = Math.Max(400f, tel.RpmLimit - EstimatedIdleRpm);
+            float predictedNextRpm;
+            float kCurr, kNext;
+            if (_learnedGearK.TryGetValue(tel.EngineGear, out kCurr)
+                && _learnedGearK.TryGetValue(targetGear, out kNext)
+                && kCurr > 1f && kNext > 1f && kNext < kCurr)
+            {
+                predictedNextRpm = tel.EngineRpm * (kNext / kCurr);
+            }
+            else
+            {
+                // Conservative ratio step when gear ratios are not yet learned (~1.48x step per gear)
+                predictedNextRpm = tel.EngineRpm / 1.48f;
+            }
+
+            float predictedNextNorm = (predictedNextRpm - EstimatedIdleRpm) / span;
+            float minSafeLandingNorm = cal.DownshiftCoastNorm + 0.10f;
+            float minSafeLandingRpm = EstimatedIdleRpm + 200f;
+            return predictedNextNorm >= minSafeLandingNorm && predictedNextRpm >= minSafeLandingRpm;
         }
 
         private float ComputeNormalizedRpm(TelemetrySnapshot tel)

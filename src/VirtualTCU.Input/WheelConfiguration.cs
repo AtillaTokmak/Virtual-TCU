@@ -191,7 +191,15 @@ namespace VirtualTCU.Input
             if (p.Accelerator != null && p.Brake != null
                 && p.Accelerator.Source != InputAxisSource.None
                 && p.Accelerator.Source == p.Brake.Source)
-                r.Errors.Add("Duplicate axis assignment: Accelerator and Brake cannot share " + p.Accelerator.Source);
+            {
+                // Allow combined pedal axis in DirectInput ONLY if Accelerator and Brake travel in opposite directions
+                // (e.g., Rest=32767 -> Gas=0 vs Rest=32767 -> Brake=65535).
+                float accSpan = p.Accelerator.RawMax - p.Accelerator.RawMin;
+                float brkSpan = p.Brake.RawMax - p.Brake.RawMin;
+                bool oppositeDirections = isDirectInput && ((accSpan * brkSpan) < 0f);
+                if (!oppositeDirections)
+                    r.Errors.Add("Duplicate axis assignment: Accelerator and Brake cannot share " + p.Accelerator.Source + " in the same direction");
+            }
 
             ValidateAxisRange(p.Accelerator, "Accelerator", r);
             ValidateAxisRange(p.Brake, "Brake", r);
@@ -215,8 +223,9 @@ namespace VirtualTCU.Input
         private static void ValidateAxisRange(AxisMapping axis, string label, ProfileValidationResult r)
         {
             if (axis == null) return;
-            if (axis.RawMax <= axis.RawMin)
-                r.Errors.Add(label + " RawMax must be greater than RawMin");
+            // Allow both normal (RawMax > RawMin, e.g. 0..65535 or 32767..65535) and reversed (RawMax < RawMin, e.g. 32767..0 or 65535..0)
+            if (Math.Abs(axis.RawMax - axis.RawMin) < 10f)
+                r.Errors.Add(label + " RawMin and RawMax must differ by at least 10");
             if (axis.InnerDeadzone < 0f || axis.InnerDeadzone >= 0.45f)
                 r.Errors.Add(label + " InnerDeadzone must be in [0, 0.45)");
             if (axis.OuterDeadzone < 0f || axis.OuterDeadzone >= 0.45f)

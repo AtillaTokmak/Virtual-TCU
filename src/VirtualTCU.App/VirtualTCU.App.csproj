@@ -7,9 +7,9 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <RootNamespace>VirtualTCU</RootNamespace>
     <AssemblyName>VirtualTCU</AssemblyName>
-    <Version>2.0.0</Version>
-    <FileVersion>2.0.0.0</FileVersion>
-    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <Version>2.1.0</Version>
+    <FileVersion>2.1.0.0</FileVersion>
+    <AssemblyVersion>2.1.0.0</AssemblyVersion>
     <Product>Virtual TCU</Product>
     <Description>External Transmission Control Unit for Euro Truck Simulator 2</Description>
     <Copyright>Copyright (c) 2026 Virtual TCU Contributors (MIT License)</Copyright>

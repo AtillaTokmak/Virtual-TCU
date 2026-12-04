@@ -222,21 +222,16 @@ namespace VirtualTCU.Input
         public static float EvaluateDiAxis(RawControllerState raw, AxisMapping map)
         {
             if (raw == null || map == null || map.Source == InputAxisSource.None) return 0f;
-            float rawVal = 0f;
-            switch (map.Source)
-            {
-                case InputAxisSource.DiAxisX: rawVal = raw.DiAxisX; break;
-                case InputAxisSource.DiAxisY: rawVal = raw.DiAxisY; break;
-                case InputAxisSource.DiAxisZ: rawVal = raw.DiAxisZ; break;
-                case InputAxisSource.DiAxisR: rawVal = raw.DiAxisR; break;
-                case InputAxisSource.DiAxisU: rawVal = raw.DiAxisU; break;
-                case InputAxisSource.DiAxisV: rawVal = raw.DiAxisV; break;
-                default: return 0f;
-            }
+            float rawVal = GetDiAxisRawValue(raw, map.Source);
+            if (rawVal < 0f) return 0f;
 
             float min = map.RawMin;
-            float max = (Math.Abs(map.RawMax - min) < 1f) ? 65535f : map.RawMax;
-            float norm = (rawVal - min) / (max - min);
+            float max = map.RawMax;
+            float span = max - min;
+            if (Math.Abs(span) < 1f) return 0f;
+
+            // Supports normal (0->65535, 32767->65535) AND reversed (65535->0, 32767->0) linear pedal ranges cleanly!
+            float norm = (rawVal - min) / span;
             if (norm < 0f) norm = 0f;
             if (norm > 1f) norm = 1f;
             if (map.Inverted) norm = 1f - norm;
@@ -246,6 +241,21 @@ namespace VirtualTCU.Input
             if (norm <= inDz) return 0f;
             if (norm >= (1f - outDz)) return 1f;
             return (norm - inDz) / Math.Max(0.05f, 1f - inDz - outDz);
+        }
+
+        public static float GetDiAxisRawValue(RawControllerState raw, InputAxisSource src)
+        {
+            if (raw == null) return -1f;
+            switch (src)
+            {
+                case InputAxisSource.DiAxisX: return raw.DiAxisX;
+                case InputAxisSource.DiAxisY: return raw.DiAxisY;
+                case InputAxisSource.DiAxisZ: return raw.DiAxisZ;
+                case InputAxisSource.DiAxisR: return raw.DiAxisR;
+                case InputAxisSource.DiAxisU: return raw.DiAxisU;
+                case InputAxisSource.DiAxisV: return raw.DiAxisV;
+                default: return -1f;
+            }
         }
 
         public static bool IsDiButtonPressed(uint mask, InputButtonSource btn)
@@ -265,15 +275,37 @@ namespace VirtualTCU.Input
             return InputButtonSource.None;
         }
 
-        public static InputAxisSource DetectActiveDiAxis(RawControllerState raw)
+        public static InputAxisSource DetectActiveDiAxis(RawControllerState raw, RawControllerState baseline = null)
         {
             if (raw == null || !raw.IsConnected) return InputAxisSource.None;
-            // Prioritize pedal axes (Y, Z, R, U, V) over steering X
-            if (raw.DiAxisY > 38000) return InputAxisSource.DiAxisY;
-            if (raw.DiAxisZ > 38000) return InputAxisSource.DiAxisZ;
-            if (raw.DiAxisR > 38000) return InputAxisSource.DiAxisR;
-            if (raw.DiAxisU > 38000) return InputAxisSource.DiAxisU;
-            if (raw.DiAxisV > 38000) return InputAxisSource.DiAxisV;
+            if (baseline != null && baseline.IsConnected)
+            {
+                // Detect whichever axis moved by > 8000 counts from resting baseline in EITHER direction!
+                InputAxisSource[] order = new InputAxisSource[]
+                {
+                    InputAxisSource.DiAxisY, InputAxisSource.DiAxisZ, InputAxisSource.DiAxisR,
+                    InputAxisSource.DiAxisU, InputAxisSource.DiAxisV, InputAxisSource.DiAxisX
+                };
+                InputAxisSource best = InputAxisSource.None;
+                float bestDelta = 8000f;
+                for (int i = 0; i < order.Length; i++)
+                {
+                    float delta = Math.Abs(GetDiAxisRawValue(raw, order[i]) - GetDiAxisRawValue(baseline, order[i]));
+                    if (delta > bestDelta)
+                    {
+                        bestDelta = delta;
+                        best = order[i];
+                    }
+                }
+                return best;
+            }
+
+            // Fallback without baseline: detect deviation from center (32767) or extreme
+            if (Math.Abs(raw.DiAxisY - 32767) > 12000) return InputAxisSource.DiAxisY;
+            if (Math.Abs(raw.DiAxisZ - 32767) > 12000) return InputAxisSource.DiAxisZ;
+            if (Math.Abs(raw.DiAxisR - 32767) > 12000) return InputAxisSource.DiAxisR;
+            if (Math.Abs(raw.DiAxisU - 32767) > 12000) return InputAxisSource.DiAxisU;
+            if (Math.Abs(raw.DiAxisV - 32767) > 12000) return InputAxisSource.DiAxisV;
             if (Math.Abs(raw.DiAxisX - 32767) > 20000) return InputAxisSource.DiAxisX;
             return InputAxisSource.None;
         }

@@ -108,6 +108,8 @@ namespace VirtualTCU.Tests
             Run("StageE.DirectInputAxesButtonsInversionAndDebounceWorkCorrectly", Test_StageE_DirectInputAxesButtonsAndDebounce);
             Run("StageE.DirectInputInvalidProfileOrDisconnectFailsClosedSafely", Test_StageE_DirectInputFailClosed);
             Run("StageE.DirectInputProfileSaveLoadRoundTripPreservesProtocolAndSlot", Test_StageE_DirectInputProfilePersistence);
+            Run("AntiHunt.LowThrottleUpshiftBlockedWhenNextGearWouldLandInDownshiftZone", Test_AntiHunt_LowThrottlePredictedLandingGuard);
+            Run("DirectInput.CenterRestingCombinedAndReversedPedalsMapLinearly", Test_DirectInput_CenterRestingCombinedAndReversedLinear);
 
             Console.WriteLine();
             Console.WriteLine(string.Format("SUMMARY: {0} PASSED, {1} FAILED (Total {2})", _passed, _failed, _passed + _failed));
@@ -1244,6 +1246,69 @@ namespace VirtualTCU.Tests
             {
                 if (File.Exists(tmpPath)) File.Delete(tmpPath);
             }
+        }
+
+        private static void Test_AntiHunt_LowThrottlePredictedLandingGuard()
+        {
+            TcuConfig cfg = TcuConfig.CreateSafeDefault();
+            TcuStateMachine tcu = new TcuStateMachine(cfg);
+            tcu.SetMode(DrivingMode.D);
+            tcu.Arm();
+
+            // Simulate low throttle (10%) at 1350 RPM in Gear 1 (norm=0.48 >= 0.46 light threshold):
+            // Predicted landing in Gear 2 = 1350 / 1.48 = 912 RPM (norm=0.22 < 0.26 safe landing) -> MUST HOLD Gear 1 (no 1-2 hunting!)
+            TcuTickResult rHold = tcu.Tick(MakeReadyTelemetry(1, 1350f, 5.5f, 1000), MakeInput(0.10f, 0f, 0f, false, false), true, 1000);
+            Assert(rHold.ShiftCommand == null, "Must hold Gear 1 when predicted Gear 2 landing RPM would fall into downshift zone");
+
+            // At zero throttle (1%) coasting, must NOT phantom-upshift
+            TcuTickResult rCoast = tcu.Tick(MakeReadyTelemetry(1, 1600f, 7.0f, 1200), MakeInput(0.01f, 0f, 0f, false, false), true, 1200);
+            Assert(rCoast.ShiftCommand == null, "Must not auto-upshift at near-zero throttle below 82% RPM");
+
+            // At 10% throttle and 1580 RPM (predicted landing 1068 RPM, norm=0.31 >= 0.26) -> cleanly upshifts 1 -> 2!
+            TcuTickResult rClean = tcu.Tick(MakeReadyTelemetry(1, 1580f, 7.0f, 1400), MakeInput(0.10f, 0f, 0f, false, false), true, 1400);
+            Assert(rClean.ShiftCommand != null && rClean.ShiftCommand.Direction == ShiftDirection.Up,
+                "Must cleanly upshift once predicted landing RPM is safely above downshift zone");
+        }
+
+        private static void Test_DirectInput_CenterRestingCombinedAndReversedLinear()
+        {
+            // Combined pedal axis on DiAxisY: Rest=32767 -> Gas=0 (reversed), Brake=65535 (forward)
+            WheelProfile comb = DirectInputWheelReader.CreateGenericDirectInputDefault(0);
+            comb.Accelerator.Source = InputAxisSource.DiAxisY;
+            comb.Accelerator.RawMin = 32767f;
+            comb.Accelerator.RawMax = 0f;
+            comb.Brake.Source = InputAxisSource.DiAxisY;
+            comb.Brake.RawMin = 32767f;
+            comb.Brake.RawMax = 65535f;
+
+            ProfileValidationResult v = WheelProfileValidator.Validate(comb);
+            Assert(v.IsValid, "Opposite-direction combined DirectInput pedal axis must validate: " + v.Summary);
+
+            // At rest (32767): BOTH Gas and Brake must read 0% (NOT 49%!)
+            RawControllerState atRest = new RawControllerState { IsConnected = true, Protocol = "DirectInput", DiAxisY = 32767, DiAxisZ = 32767, DiAxisR = 32767 };
+            Assert(DirectInputWheelReader.EvaluateDiAxis(atRest, comb.Accelerator) == 0f, "Rest 32767 must map Accelerator to 0%");
+            Assert(DirectInputWheelReader.EvaluateDiAxis(atRest, comb.Brake) == 0f, "Rest 32767 must map Brake to 0%");
+
+            // Half gas (16384): Gas ~50%, Brake 0%
+            RawControllerState halfGas = new RawControllerState { IsConnected = true, Protocol = "DirectInput", DiAxisY = 16384 };
+            float gHalf = DirectInputWheelReader.EvaluateDiAxis(halfGas, comb.Accelerator);
+            Assert(gHalf > 0.45f && gHalf < 0.55f, "Half gas must map linearly near 0.50, got " + gHalf);
+            Assert(DirectInputWheelReader.EvaluateDiAxis(halfGas, comb.Brake) == 0f, "Half gas must keep Brake at 0%");
+
+            // Full gas (0): Gas 100%, Brake 0%
+            RawControllerState fullGas = new RawControllerState { IsConnected = true, Protocol = "DirectInput", DiAxisY = 0 };
+            Assert(DirectInputWheelReader.EvaluateDiAxis(fullGas, comb.Accelerator) == 1f, "Full gas (0) must map to 100%");
+            Assert(DirectInputWheelReader.EvaluateDiAxis(fullGas, comb.Brake) == 0f, "Full gas must keep Brake at 0%");
+
+            // Full brake (65535): Brake 100%, Gas 0%
+            RawControllerState fullBrake = new RawControllerState { IsConnected = true, Protocol = "DirectInput", DiAxisY = 65535 };
+            Assert(DirectInputWheelReader.EvaluateDiAxis(fullBrake, comb.Brake) == 1f, "Full brake (65535) must map to 100%");
+            Assert(DirectInputWheelReader.EvaluateDiAxis(fullBrake, comb.Accelerator) == 0f, "Full brake must keep Accelerator at 0%");
+
+            // Baseline-delta Detect must detect downward movement (32767 -> 10000) on DiAxisY
+            RawControllerState pressed = new RawControllerState { IsConnected = true, Protocol = "DirectInput", DiAxisY = 10000, DiAxisZ = 32767, DiAxisR = 32767 };
+            Assert(DirectInputWheelReader.DetectActiveDiAxis(pressed, atRest) == InputAxisSource.DiAxisY,
+                "Baseline-delta DetectActiveDiAxis must detect downward movement from 32767 -> 10000");
         }
     }
 }

@@ -37,7 +37,7 @@ Wheel / Pedals (XInput) ──► VirtualTcuController (~35 Hz background loop)
 | `src/VirtualTCU.Input/` | Unified input abstraction (`IWheelInputReader.cs`), Universal Wheel Profiles & HID/DirectInput/XInput discovery (`WheelConfiguration.cs`), XInput reader (`XInputWheelReader.cs`), and generic DirectInput reader (`DirectInputWheelReader.cs`) |
 | `src/VirtualTCU.Execution/` | Foreground window safety guard (`ForegroundWindowGuard.cs`) and scan-code `SendInput` backend (`ShiftExecution.cs`) |
 | `src/VirtualTCU.App/` | Controller loop, 5-tab WPF Dashboard 2.0, optional click-through HUD overlay, diagnostics, and schema-v2 settings store |
-| `src/VirtualTCU.Tests/` | 67 automated safety, FSM, telemetry, scheduling, UI-policy, XInput, and DirectInput unit tests (`TestRunner.cs`) |
+| `src/VirtualTCU.Tests/` | 69 automated safety, FSM, anti-hunting, telemetry, scheduling, UI-policy, XInput, and DirectInput unit tests (`TestRunner.cs`) |
 | `installer/` | Inno Setup 6 installer script (`VirtualTCU.iss`) with optional SHA-256-verified ETS2 telemetry plugin setup |
 | `config/` | Reference template (`virtualtcu.example.json`). Runtime configuration defaults are created by the application code (`TcuConfig`); `virtualtcu.live.json` is a local reference file and is not required or included publicly |
 | `scripts/` | PowerShell launcher (`Run-VirtualTCU.ps1`) and test runner (`Run-Tests.ps1`) |
@@ -137,11 +137,11 @@ powershell.exe -STA -ExecutionPolicy Bypass -File .\scripts\Run-VirtualTCU.ps1
 
 ## Build & Automated Testing
 
-### Run All 67 Automated Tests (Zero Live Game Input)
+### Run All 69 Automated Tests (Zero Live Game Input)
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Run-Tests.ps1
 ```
-All 67 unit tests compile the complete C# codebase and validate config safety, telemetry health states, missed-shift integrity, configurable safety policies, D/S scheduling, XInput & DirectInput wheel profiles, arming gestures, ETS2-native `N/R/Forward` transitions, foreground guards, overlay styles, HUD policies, and freeze diagnostics without dispatching any live OS keyboard input.
+All 69 unit tests compile the complete C# codebase and validate config safety, telemetry health states, missed-shift integrity, low-throttle anti-hunting, configurable safety policies, D/S scheduling, XInput & DirectInput (including center-resting/combined/reversed) wheel profiles, arming gestures, ETS2-native `N/R/Forward` transitions, foreground guards, overlay styles, HUD policies, and freeze diagnostics without dispatching any live OS keyboard input.
 
 ### .NET 8 Project File
 A standard .NET 8 WPF project file is provided at `src/VirtualTCU.App/VirtualTCU.App.csproj`. All C# sources maintain dual compatibility with both Windows PowerShell compilation and `.NET 8` SDK builds.

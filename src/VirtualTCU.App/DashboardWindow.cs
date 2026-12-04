@@ -86,6 +86,7 @@ namespace VirtualTCU.App
         private ProgressBar _wheelTestAccBar, _wheelTestBrkBar;
         private TextBlock _wheelTestAccText, _wheelTestBrkText, _wheelTestPaddlesText;
         private string _captureTarget;
+        private RawControllerState _captureBaseline;
         private bool _suppressProfileValidation;
 
         private Border _bannerBorder;
@@ -134,7 +135,7 @@ namespace VirtualTCU.App
             string settingsDir = string.IsNullOrWhiteSpace(_settingsPath) ? Environment.CurrentDirectory : Path.GetDirectoryName(_settingsPath);
             _profilesDir = Path.Combine(settingsDir ?? Environment.CurrentDirectory, "wheel_profiles");
 
-            Title = "Virtual TCU 2.0 — ETS2 External Transmission Controller";
+            Title = "Virtual TCU 2.1 — ETS2 External Transmission Controller";
             Width = 960;
             Height = 760;
             Background = new SolidColorBrush(Color.FromRgb(18, 22, 29));
@@ -979,21 +980,58 @@ namespace VirtualTCU.App
         private StackPanel BuildAxisRow(string label, ComboBox cmb, string captureKey, CheckBox chkInv, TextBox dzIn, TextBox dzOut, TextBox rawMin, TextBox rawMax)
         {
             StackPanel row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
-            row.Children.Add(new TextBlock { Text = label, Width = 95, VerticalAlignment = VerticalAlignment.Center });
+            row.Children.Add(new TextBlock { Text = label, Width = 84, VerticalAlignment = VerticalAlignment.Center });
             row.Children.Add(cmb);
             Button btnDetect = MakeSmallButton("Detect...");
             btnDetect.Click += (s, e) => StartInputCapture(captureKey);
+            Button btnRest = MakeSmallButton("Rest 0%");
+            btnRest.Click += (s, e) => CaptureAxisEndpoint(cmb, rawMin, true);
+            Button btnFull = MakeSmallButton("Full 100%");
+            btnFull.Click += (s, e) => CaptureAxisEndpoint(cmb, rawMax, false);
             row.Children.Add(btnDetect);
+            row.Children.Add(btnRest);
+            row.Children.Add(btnFull);
             row.Children.Add(chkInv);
             row.Children.Add(new TextBlock { Text = "InDZ:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 2, 0), FontSize = 11 });
             row.Children.Add(dzIn);
-            row.Children.Add(new TextBlock { Text = "OutDZ:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0), FontSize = 11 });
+            row.Children.Add(new TextBlock { Text = "OutDZ:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 2, 0), FontSize = 11 });
             row.Children.Add(dzOut);
-            row.Children.Add(new TextBlock { Text = "Min:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0), FontSize = 11 });
+            row.Children.Add(new TextBlock { Text = "Min:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 2, 0), FontSize = 11 });
             row.Children.Add(rawMin);
-            row.Children.Add(new TextBlock { Text = "Max:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0), FontSize = 11 });
+            row.Children.Add(new TextBlock { Text = "Max:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 2, 0), FontSize = 11 });
             row.Children.Add(rawMax);
             return row;
+        }
+
+        private void CaptureAxisEndpoint(ComboBox cmbAxis, TextBox targetBox, bool isRest)
+        {
+            DashboardSnapshot snap = _controller.LatestSnapshot;
+            if (snap == null || snap.RawInput == null || !snap.RawInput.IsConnected)
+            {
+                _wheelCaptureStatusText.Text = "Connect controller first to calibrate " + (isRest ? "Rest (0%)" : "Full (100%)") + ".";
+                return;
+            }
+            InputAxisSource src = cmbAxis.SelectedItem is InputAxisSource ? (InputAxisSource)cmbAxis.SelectedItem : InputAxisSource.None;
+            if (src == InputAxisSource.None) return;
+
+            float val = DirectInputWheelReader.GetDiAxisRawValue(snap.RawInput, src);
+            if (val < 0f)
+            {
+                // XInput axis fallback
+                switch (src)
+                {
+                    case InputAxisSource.RightTrigger: val = snap.RawInput.RightTrigger; break;
+                    case InputAxisSource.LeftTrigger: val = snap.RawInput.LeftTrigger; break;
+                    case InputAxisSource.LeftStickX: val = snap.RawInput.LeftStickX; break;
+                    case InputAxisSource.LeftStickY: val = snap.RawInput.LeftStickY; break;
+                    case InputAxisSource.RightStickX: val = snap.RawInput.RightStickX; break;
+                    case InputAxisSource.RightStickY: val = snap.RawInput.RightStickY; break;
+                    default: return;
+                }
+            }
+            targetBox.Text = ((int)Math.Round(val)).ToString(CultureInfo.InvariantCulture);
+            _wheelCaptureStatusText.Text = "Calibrated " + src + " " + (isRest ? "Rest (0%)" : "Full (100%)") + " = " + targetBox.Text + ". Click 'Apply Profile' to activate.";
+            ValidateDraftProfileUi();
         }
 
         private StackPanel BuildButtonRow(string label, ComboBox cmb, string captureKey)
@@ -1104,7 +1142,9 @@ namespace VirtualTCU.App
         private void StartInputCapture(string target)
         {
             _captureTarget = target;
-            _wheelCaptureStatusText.Text = "CAPTURING [" + target + "] — Press or move the desired pedal/button now (ESC to cancel)...";
+            DashboardSnapshot snap = _controller.LatestSnapshot;
+            _captureBaseline = (snap != null) ? snap.RawInput : null;
+            _wheelCaptureStatusText.Text = "CAPTURING [" + target + "] — Release pedals first, then press/move the desired control (ESC to cancel)...";
         }
 
         private void ProcessInteractiveCapture(RawControllerState raw)
@@ -1115,14 +1155,38 @@ namespace VirtualTCU.App
             if (_captureTarget == "Accelerator" || _captureTarget == "Brake")
             {
                 InputAxisSource detectedAxis = isDi
-                    ? DirectInputWheelReader.DetectActiveDiAxis(raw)
+                    ? DirectInputWheelReader.DetectActiveDiAxis(raw, _captureBaseline)
                     : XInputWheelReader.DetectActiveAxis(raw);
                 if (detectedAxis != InputAxisSource.None)
                 {
                     if (_captureTarget == "Accelerator") _cmbAccAxis.SelectedItem = detectedAxis;
                     else _cmbBrkAxis.SelectedItem = detectedAxis;
-                    _wheelCaptureStatusText.Text = "Captured " + _captureTarget + " -> " + detectedAxis;
+
+                    // Auto-calibrate linear Rest (Min) & direction (Max) for DirectInput pedals (handles 32767->0, 32767->65535, 65535->0, 0->65535)
+                    if (isDi && _captureBaseline != null && _captureBaseline.IsConnected)
+                    {
+                        float baseVal = DirectInputWheelReader.GetDiAxisRawValue(_captureBaseline, detectedAxis);
+                        float curVal = DirectInputWheelReader.GetDiAxisRawValue(raw, detectedAxis);
+                        float autoMax = (curVal < baseVal) ? 0f : 65535f;
+                        if (_captureTarget == "Accelerator")
+                        {
+                            _txtAccMin.Text = ((int)Math.Round(baseVal)).ToString(CultureInfo.InvariantCulture);
+                            _txtAccMax.Text = ((int)Math.Round(autoMax)).ToString(CultureInfo.InvariantCulture);
+                        }
+                        else
+                        {
+                            _txtBrkMin.Text = ((int)Math.Round(baseVal)).ToString(CultureInfo.InvariantCulture);
+                            _txtBrkMax.Text = ((int)Math.Round(autoMax)).ToString(CultureInfo.InvariantCulture);
+                        }
+                        _wheelCaptureStatusText.Text = string.Format("Captured {0} -> {1} (Auto-calibrated Rest={2:F0}, Full={3:F0}). Use 'Rest 0%'/'Full 100%' to fine-tune.",
+                            _captureTarget, detectedAxis, baseVal, autoMax);
+                    }
+                    else
+                    {
+                        _wheelCaptureStatusText.Text = "Captured " + _captureTarget + " -> " + detectedAxis;
+                    }
                     _captureTarget = null;
+                    _captureBaseline = null;
                 }
             }
             else
