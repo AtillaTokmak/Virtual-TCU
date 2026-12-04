@@ -16,7 +16,14 @@ namespace VirtualTCU.Input
         LeftStickX,
         LeftStickY,
         RightStickX,
-        RightStickY
+        RightStickY,
+        // DirectInput / Windows Joystick 16-bit axes (0..65535)
+        DiAxisX,
+        DiAxisY,
+        DiAxisZ,
+        DiAxisR,
+        DiAxisU,
+        DiAxisV
     }
 
     public enum InputButtonSource
@@ -35,7 +42,12 @@ namespace VirtualTCU.Input
         DPadUp,
         DPadDown,
         DPadLeft,
-        DPadRight
+        DPadRight,
+        // DirectInput / Windows Joystick buttons 1..32
+        DiButton1, DiButton2, DiButton3, DiButton4, DiButton5, DiButton6, DiButton7, DiButton8,
+        DiButton9, DiButton10, DiButton11, DiButton12, DiButton13, DiButton14, DiButton15, DiButton16,
+        DiButton17, DiButton18, DiButton19, DiButton20, DiButton21, DiButton22, DiButton23, DiButton24,
+        DiButton25, DiButton26, DiButton27, DiButton28, DiButton29, DiButton30, DiButton31, DiButton32
     }
 
     public sealed class AxisMapping
@@ -168,8 +180,10 @@ namespace VirtualTCU.Input
                 r.Errors.Add("Profile is null");
                 return r;
             }
-            if (p.SlotIndex < 0 || p.SlotIndex > 3)
-                r.Errors.Add("XInput SlotIndex must be between 0 and 3");
+            bool isDirectInput = string.Equals(p.Protocol, "DirectInput", StringComparison.OrdinalIgnoreCase);
+            int maxSlot = isDirectInput ? 15 : 3;
+            if (p.SlotIndex < 0 || p.SlotIndex > maxSlot)
+                r.Errors.Add((isDirectInput ? "DirectInput JoyID" : "XInput SlotIndex") + " must be between 0 and " + maxSlot);
             if (p.Accelerator == null || p.Accelerator.Source == InputAxisSource.None)
                 r.Errors.Add("Accelerator axis is not assigned");
             if (p.Brake == null || p.Brake.Source == InputAxisSource.None)
@@ -232,8 +246,8 @@ namespace VirtualTCU.Input
         {
             get
             {
-                return string.Format("Slot {0} | {1} | VID={2} PID={3} | {4} | [{5}]",
-                    XInputSlot, DeviceName, UsbVid, UsbPid, SubTypeName, VerificationLabel);
+                return string.Format("{0} Slot {1} | {2} | VID={3} PID={4} | {5} | [{6}]",
+                    Protocol ?? "XInput", XInputSlot, DeviceName, UsbVid, UsbPid, SubTypeName, VerificationLabel);
             }
         }
     }
@@ -306,11 +320,46 @@ namespace VirtualTCU.Input
         [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern uint GetRawInputDeviceInfo(IntPtr hDevice, uint cmd, IntPtr data, ref uint size);
 
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct JOYCAPSW
+        {
+            public ushort wMid;
+            public ushort wPid;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string szPname;
+            public uint wXmin, wXmax, wYmin, wYmax, wZmin, wZmax;
+            public uint wNumButtons;
+            public uint wPeriodMin, wPeriodMax;
+            public uint wRmin, wRmax, wUmin, wUmax, wVmin, wVmax;
+            public uint wCaps;
+            public uint wMaxAxes, wNumAxes, wMaxButtons;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string szRegKey;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szOEMVxD;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JOYINFOEX_DISC
+        {
+            public uint dwSize;
+            public uint dwFlags;
+            public uint dwXpos, dwYpos, dwZpos, dwRpos, dwUpos, dwVpos;
+            public uint dwButtons, dwButtonNumber, dwPOV, dwReserved1, dwReserved2;
+        }
+
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
+        private static extern uint joyGetDevCapsW(uint uJoyID, out JOYCAPSW pjc, uint cbjc);
+
+        [DllImport("winmm.dll")]
+        private static extern uint joyGetPosEx(uint uJoyID, ref JOYINFOEX_DISC pji);
+
         public static List<DiscoveredDeviceInfo> DiscoverConnectedDevices()
         {
             List<KeyValuePair<string, string>> hidVidPids = EnumerateGameControllerVidPids();
             List<DiscoveredDeviceInfo> found = new List<DiscoveredDeviceInfo>();
 
+            // 1. XInput controllers (slots 0..3)
             for (uint slot = 0; slot < 4; slot++)
             {
                 XINPUT_STATE st;
@@ -341,6 +390,44 @@ namespace VirtualTCU.Input
                     IsConnected = true,
                     IsVerifiedCompatible = isRampageV900S
                 });
+            }
+
+            // 2. DirectInput / Windows HID Game Controllers (joyId 0..15)
+            for (uint joyId = 0; joyId < 16; joyId++)
+            {
+                try
+                {
+                    JOYINFOEX_DISC pos = new JOYINFOEX_DISC();
+                    pos.dwSize = (uint)Marshal.SizeOf(typeof(JOYINFOEX_DISC));
+                    pos.dwFlags = 0x000000FF;
+                    if (joyGetPosEx(joyId, ref pos) != 0) continue;
+
+                    JOYCAPSW caps;
+                    string name = "DirectInput Controller (Joy " + joyId + ")";
+                    string vid = "N/A";
+                    string pid = "N/A";
+                    string sub = "DirectInput/HID";
+                    if (joyGetDevCapsW(joyId, out caps, (uint)Marshal.SizeOf(typeof(JOYCAPSW))) == 0)
+                    {
+                        if (!string.IsNullOrWhiteSpace(caps.szPname)) name = caps.szPname.Trim();
+                        vid = "0x" + caps.wMid.ToString("X4");
+                        pid = "0x" + caps.wPid.ToString("X4");
+                        sub = string.Format("DirectInput ({0} axes, {1} btns)", caps.wNumAxes, caps.wNumButtons);
+                    }
+
+                    found.Add(new DiscoveredDeviceInfo
+                    {
+                        XInputSlot = (int)joyId,
+                        DeviceName = name,
+                        Protocol = "DirectInput",
+                        UsbVid = vid,
+                        UsbPid = pid,
+                        SubTypeName = sub,
+                        IsConnected = true,
+                        IsVerifiedCompatible = false // Explicitly marked UNVERIFIED until physically bench-tested
+                    });
+                }
+                catch { }
             }
 
             return found;

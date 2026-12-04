@@ -8,6 +8,7 @@ namespace VirtualTCU.Input
     public sealed class RawControllerState
     {
         public bool IsConnected { get; set; }
+        public string Protocol { get; set; }
         public int SlotIndex { get; set; }
         public ushort ButtonsMask { get; set; }
         public byte LeftTrigger { get; set; }
@@ -16,6 +17,14 @@ namespace VirtualTCU.Input
         public short LeftStickY { get; set; }
         public short RightStickX { get; set; }
         public short RightStickY { get; set; }
+        // DirectInput / Windows Joystick 16-bit axes (0..65535) & 32-bit button mask
+        public int DiAxisX { get; set; }
+        public int DiAxisY { get; set; }
+        public int DiAxisZ { get; set; }
+        public int DiAxisR { get; set; }
+        public int DiAxisU { get; set; }
+        public int DiAxisV { get; set; }
+        public uint DiButtonsMask { get; set; }
         public string ActiveInputSummary { get; set; }
     }
 
@@ -25,8 +34,9 @@ namespace VirtualTCU.Input
     /// EMA filtering, windowed throttle derivative, and debounced single-rising-edge detection.
     /// Invalid profiles or disconnected devices immediately invalidate input state (fail-closed).
     /// </summary>
-    public sealed class XInputWheelReader
+    public sealed class XInputWheelReader : IWheelInputReader
     {
+        public string Protocol { get { return "XInput"; } }
         private const uint ERROR_SUCCESS = 0;
 
         [StructLayout(LayoutKind.Sequential)]

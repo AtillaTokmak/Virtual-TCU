@@ -34,10 +34,11 @@ Wheel / Pedals (XInput) ──► VirtualTcuController (~35 Hz background loop)
 |---|---|
 | `src/VirtualTCU.Core/` | Domain models (`Models.cs`) and deterministic FSM (`TcuStateMachine.cs`) |
 | `src/VirtualTCU.Telemetry/` | Compiled-regex JSON parser (`HubTelemetryParser.cs`) and HTTP reader (`HttpTelemetryReader.cs`) |
-| `src/VirtualTCU.Input/` | Universal wheel profiles, validator, HID/XInput discovery (`WheelConfiguration.cs`), and XInput reader (`XInputWheelReader.cs`) |
+| `src/VirtualTCU.Input/` | Unified input abstraction (`IWheelInputReader.cs`), Universal Wheel Profiles & HID/DirectInput/XInput discovery (`WheelConfiguration.cs`), XInput reader (`XInputWheelReader.cs`), and generic DirectInput reader (`DirectInputWheelReader.cs`) |
 | `src/VirtualTCU.Execution/` | Foreground window safety guard (`ForegroundWindowGuard.cs`) and scan-code `SendInput` backend (`ShiftExecution.cs`) |
-| `src/VirtualTCU.App/` | Controller loop, WPF Dashboard, optional click-through HUD overlay, diagnostics, and settings store |
-| `src/VirtualTCU.Tests/` | 51 automated safety, FSM, telemetry, UI-policy, and wheel-configuration unit tests (`TestRunner.cs`) |
+| `src/VirtualTCU.App/` | Controller loop, 5-tab WPF Dashboard 2.0, optional click-through HUD overlay, diagnostics, and schema-v2 settings store |
+| `src/VirtualTCU.Tests/` | 67 automated safety, FSM, telemetry, scheduling, UI-policy, XInput, and DirectInput unit tests (`TestRunner.cs`) |
+| `installer/` | Inno Setup 6 installer script (`VirtualTCU.iss`) with optional SHA-256-verified ETS2 telemetry plugin setup |
 | `config/` | Reference template (`virtualtcu.example.json`). Runtime configuration defaults are created by the application code (`TcuConfig`); `virtualtcu.live.json` is a local reference file and is not required or included publicly |
 | `scripts/` | PowerShell launcher (`Run-VirtualTCU.ps1`) and test runner (`Run-Tests.ps1`) |
 | `docs/` | Architecture specs, feasibility analysis, hardware/telemetry validation reports, and release plan |
@@ -52,17 +53,18 @@ Wheel / Pedals (XInput) ──► VirtualTcuController (~35 Hz background loop)
   - **D (Drive):** Balanced automatic upshift/downshift scheduling with hysteresis and kickdown.
   - **S (Sport):** Higher RPM shift schedule and faster kickdown response.
   - **M (Manual):** Full paddle-controlled sequential shifting with over-rev protection.
-- **Safety-First Arming & Interlocks:**
+- **Safety-First Arming, Configurable Policies & Interlocks:**
   - Always boots **DISARMED (Telemetry-Only)** — never auto-arms on startup or reconnect.
   - Explicit **LB + RB** hold gesture (`200 ms` simultaneous window, `500 ms` hold) or Dashboard **ARM** button required.
-  - Global **ESC / F12** emergency disarm hotkeys + Dashboard **EMERGENCY DISARM** button.
-  - Automatic disarm on stale telemetry, paused game, engine off, incompatible shifter mode, wheel disconnect, missed-shift fault, or ETS2 focus loss.
-  - Guaranteed key-up scan-code pulses (`Left Shift 0x2A`, `Left Ctrl 0x1D`) with strict foreground verification (`eurotrucks2.exe`).
-- **Single-Dashboard UI + Optional In-Game HUD:**
-  - Always launches with the full WPF Dashboard.
+  - Global **ESC / F12** emergency disarm hotkeys + Dashboard **EMERGENCY DISARM** and **Reset Fault** buttons.
+  - **Locked Mandatory Protections (cannot be disabled):** ETS2 foreground ownership before every live `SendInput`, valid connected telemetry, bounded stale-telemetry guard, wheel disconnect/integrity check, sequential shifter check, and guaranteed key-up execution.
+  - **Configurable Safety Policies & D/S Scheduling:** Customize paused/engine-off/focus-lost behavior (`Warning` / `Suspended` / `Disarmed`), missed-shift fault threshold, shift confirmation timeout, auto upshift/downshift restrictions, and D/S RPM thresholds & cooldowns (Manual `M` mode remains independent).
+  - Background telemetry polling continues updating the Dashboard even when ETS2 is unfocused, while live input remains strictly blocked until focus returns and revalidates.
+- **5-Tab Dashboard 2.0 + Optional In-Game HUD:**
+  - Organized into **Transmission**, **Wheel Configuration**, **Safety Settings**, **Telemetry Diagnostics**, and **Device Information**.
   - Single **`Enable in-game HUD`** checkbox (default off, persisted) automatically shows a compact, non-activating, click-through overlay when `eurotrucks2.exe` is in the foreground and hides it when focus leaves ETS2.
   - Process-wide WPF `SoftwareOnly` rendering + coalesced latest-state UI updates prevent freezes under ETS2 Borderless Windowed DX11.
-- **Universal Wheel Configuration:** Built-in device discovery, interactive control capture, axis inversion, deadzone/calibration tuning, live input testing, profile validation, and JSON Save/Load/Import/Export.
+- **Universal Wheel Configuration (XInput + DirectInput):** Built-in device discovery, interactive control capture, axis inversion, deadzone/calibration tuning, live input testing, profile validation, and JSON Save/Load/Import/Export.
 
 ---
 
@@ -75,9 +77,9 @@ Wheel / Pedals (XInput) ──► VirtualTcuController (~35 Hz background loop)
 ### Input API Support & Limitations
 | API | Status | Details |
 |---|---|---|
-| **XInput (`xinput1_4.dll`)** | **Supported** | Up to 4 controller slots, triggers, thumbsticks, and 14 buttons. Any XInput-compatible wheel/controller can be mapped via Universal Wheel Configuration, though non-Rampage V900-S hardware is explicitly marked `DETECTED (UNVERIFIED)` until tested. |
-| **Win32 Raw Input HID** | **Discovery Only** | Used to read USB VID/PID and device names. |
-| **DirectInput-Only Wheels** | **Not Yet Supported** | Pure DirectInput wheels without an XInput mode (e.g., Logitech G29/G920/G923, Thrustmaster T150/T300/T248, Fanatec, Moza) are **not** polled for axes/buttons yet. Do not assume compatibility with unverified wheels. |
+| **XInput (`xinput1_4.dll`)** | **Supported** | Up to 4 controller slots, triggers, thumbsticks, and 14 buttons. Default verified profile: **Rampage V900-S** (`Slot 0`, `VID 0x11FF`, `PID 0x0511`). |
+| **DirectInput / Windows HID Joystick (`winmm.dll`)** | **Supported (Generic)** | Up to 16 devices, 6 16-bit axes (`X/Y/Z/R/U/V`, `0–65535`), and 32 buttons (`DiButton1–DiButton32`) read passively without interfering with Force Feedback. Non-Rampage V900-S hardware is explicitly marked `DETECTED (UNVERIFIED)` until physically tested. |
+| **Win32 Raw Input HID** | **Discovery Only** | Used to read USB VID/PID for XInput device identification. |
 
 ---
 
@@ -135,11 +137,11 @@ powershell.exe -STA -ExecutionPolicy Bypass -File .\scripts\Run-VirtualTCU.ps1
 
 ## Build & Automated Testing
 
-### Run All 51 Automated Tests (Zero Live Game Input)
+### Run All 67 Automated Tests (Zero Live Game Input)
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Run-Tests.ps1
 ```
-All 51 unit tests compile the complete C# codebase and validate config safety, telemetry parsing, input debouncing, universal wheel profiles, arming gestures, ETS2-native `N/R/Forward` transitions, DCT scheduling, foreground guards, overlay styles, HUD policies, and freeze diagnostics without dispatching any live OS keyboard input.
+All 67 unit tests compile the complete C# codebase and validate config safety, telemetry health states, missed-shift integrity, configurable safety policies, D/S scheduling, XInput & DirectInput wheel profiles, arming gestures, ETS2-native `N/R/Forward` transitions, foreground guards, overlay styles, HUD policies, and freeze diagnostics without dispatching any live OS keyboard input.
 
 ### .NET 8 Project File
 A standard .NET 8 WPF project file is provided at `src/VirtualTCU.App/VirtualTCU.App.csproj`. All C# sources maintain dual compatibility with both Windows PowerShell compilation and `.NET 8` SDK builds.
@@ -148,9 +150,10 @@ A standard .NET 8 WPF project file is provided at `src/VirtualTCU.App/VirtualTCU
 
 ## Known Limitations
 
-- **Windows Only:** Relies on Win32 `SendInput`, `GetForegroundWindow`, `xinput1_4.dll`, and WPF.
+- **Windows Only:** Relies on Win32 `SendInput`, `GetForegroundWindow`, `xinput1_4.dll`, `winmm.dll`, and WPF.
 - **Exclusive Fullscreen:** Optional in-game HUD requires ETS2 in **Borderless Windowed** or **Windowed** mode.
-- **DirectInput-Only Wheels:** Not yet supported for axis/button polling (XInput wheels/controllers only).
+- **ETS2 Sequential Interface:** ETS2's sequential shift interface does not expose physical DCT clutch pressure or torque transfer; Virtual TCU schedules shifts based on RPM, speed, throttle, brake, and gear telemetry.
+- **Unverified Hardware:** Only the **Rampage V900-S** (`XInput`) has been physically bench-verified; DirectInput wheels are generically supported but marked `DETECTED (UNVERIFIED)`.
 - **TruckersMP Compatibility:** Virtual TCU has been successfully tested by the project developer in TruckersMP. It uses only the standard read-only SCS telemetry interface and standard Windows keyboard input simulation (`SendInput`), without memory writing, DLL hooking, or anti-cheat bypasses. Universal compatibility across every TruckersMP version or configuration is not claimed.
 - **Single-Slot Profiles:** Dual-device split setups (wheel + separate USB pedal set on another controller slot) are not yet supported.
 

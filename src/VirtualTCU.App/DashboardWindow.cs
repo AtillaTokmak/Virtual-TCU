@@ -24,6 +24,8 @@ namespace VirtualTCU.App
         private static readonly SolidColorBrush BrushBannerDisarmed = Freeze(new SolidColorBrush(Color.FromRgb(30, 58, 95)));
         private static readonly SolidColorBrush BrushBannerDryRun = Freeze(new SolidColorBrush(Color.FromRgb(180, 110, 10)));
         private static readonly SolidColorBrush BrushBannerLive = Freeze(new SolidColorBrush(Color.FromRgb(175, 28, 28)));
+        private static readonly SolidColorBrush BrushBannerSuspended = Freeze(new SolidColorBrush(Color.FromRgb(91, 33, 182)));
+        private static readonly SolidColorBrush BrushBannerFaulted = Freeze(new SolidColorBrush(Color.FromRgb(127, 29, 29)));
         private static readonly SolidColorBrush BrushBadgeIdle = Freeze(new SolidColorBrush(Color.FromRgb(45, 55, 72)));
         private static readonly SolidColorBrush BrushBadgePressed = Freeze(new SolidColorBrush(Color.FromRgb(217, 119, 6)));
         private static readonly SolidColorBrush BrushArmIdle = Freeze(new SolidColorBrush(Color.FromRgb(36, 44, 58)));
@@ -53,7 +55,25 @@ namespace VirtualTCU.App
         private ListBox _deviceList;
         private List<DiscoveredDeviceInfo> _discoveredDevices = new List<DiscoveredDeviceInfo>();
         private TextBox _txtProfileName;
+        private ComboBox _cmbProtocol;
         private ComboBox _cmbSlot;
+
+        // Safety Settings UI fields
+        private ComboBox _cmbPausedAction, _cmbEngineOffAction, _cmbFocusLostAction, _cmbNeutRevAction;
+        private TextBox _txtMissedLimit, _txtConfirmTimeout, _txtStaleTimeout, _txtMinAutoSpeed, _txtAutoCooldown;
+        private CheckBox _chkAllowAutoUp, _chkAllowAutoDown;
+        private TextBlock _safetyStatusText;
+
+        // Transmission D/S Scheduling UI fields
+        private TextBox _txtDUpLight, _txtDUpHeavy, _txtDDnCoast, _txtDDnBrake, _txtDHyst, _txtDCooldown;
+        private TextBox _txtSUpLight, _txtSUpHeavy, _txtSDnCoast, _txtSDnBrake, _txtSHyst, _txtSCooldown;
+        private TextBlock _schedStatusText;
+
+        // Telemetry Diagnostics & Device Info UI fields
+        private TextBlock _diagTelHealthText, _diagLastUpdateText, _diagAgeHzText, _diagFgText;
+        private TextBlock _diagLastShiftText, _diagMissedText, _diagInterlockText, _diagPerfText;
+        private ListBox _devInfoList;
+        private TextBlock _devInfoActiveText, _devInfoVehicleText;
         private ComboBox _cmbAccAxis, _cmbBrkAxis;
         private CheckBox _chkAccInvert, _chkBrkInvert;
         private TextBox _txtAccInnerDz, _txtAccOuterDz, _txtAccMin, _txtAccMax;
@@ -98,7 +118,7 @@ namespace VirtualTCU.App
         private ProgressBar _armGestureBar;
         private ListBox _logList;
 
-        private Button _btnD, _btnS, _btnM, _btnArm, _btnDisarm;
+        private Button _btnD, _btnS, _btnM, _btnArm, _btnResetFault, _btnDisarm;
         private CheckBox _chkDryRun;
         private CheckBox _chkEnableHud;
 
@@ -114,15 +134,17 @@ namespace VirtualTCU.App
             string settingsDir = string.IsNullOrWhiteSpace(_settingsPath) ? Environment.CurrentDirectory : Path.GetDirectoryName(_settingsPath);
             _profilesDir = Path.Combine(settingsDir ?? Environment.CurrentDirectory, "wheel_profiles");
 
-            Title = "Virtual TCU — ETS2 External Transmission Controller";
-            Width = 920;
-            Height = 720;
+            Title = "Virtual TCU 2.0 — ETS2 External Transmission Controller";
+            Width = 960;
+            Height = 760;
             Background = new SolidColorBrush(Color.FromRgb(18, 22, 29));
             Foreground = Brushes.White;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
             Content = BuildLayout();
             PopulateWheelConfigFromProfile(_controller.GetActiveWheelProfile());
+            PopulateSafetySettingsUi(_controller.GetSafetyPolicy());
+            PopulateScheduleSettingsUi(_controller.GetScheduleSettings());
             RefreshDiscoveredDevices();
 
             KeyDown += (s, e) =>
@@ -269,9 +291,20 @@ namespace VirtualTCU.App
                 FontWeight = FontWeights.Bold
             };
             _btnArm.Click += (s, e) => _controller.Arm();
+            _btnResetFault = new Button
+            {
+                Content = "Reset Fault",
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(6, 0, 0, 0),
+                Background = new SolidColorBrush(Color.FromRgb(107, 33, 168)),
+                Foreground = Brushes.White,
+                FontWeight = FontWeights.SemiBold
+            };
+            _btnResetFault.Click += (s, e) => _controller.ResetFault();
             armPanel.Children.Add(_chkEnableHud);
             armPanel.Children.Add(_chkDryRun);
             armPanel.Children.Add(_btnArm);
+            armPanel.Children.Add(_btnResetFault);
             Grid.SetColumn(armPanel, 1);
             ctrlGrid.Children.Add(armPanel);
 
@@ -291,26 +324,18 @@ namespace VirtualTCU.App
             Grid.SetRow(ctrlGrid, 1);
             root.Children.Add(ctrlGrid);
 
-            // 3. Main TabControl (Live Telemetry & Control + Universal Wheel Configuration)
+            // 3. Main 5-Tab Control (Virtual TCU 2.0)
             TabControl tabs = new TabControl
             {
                 Background = new SolidColorBrush(Color.FromRgb(18, 22, 29)),
                 BorderBrush = new SolidColorBrush(Color.FromRgb(45, 55, 72))
             };
 
-            TabItem liveTab = new TabItem
-            {
-                Header = "Live Telemetry & Control",
-                Content = BuildLiveTelemetryTab()
-            };
-            TabItem wheelTab = new TabItem
-            {
-                Header = "Universal Wheel Configuration",
-                Content = BuildWheelConfigurationTab()
-            };
-
-            tabs.Items.Add(liveTab);
-            tabs.Items.Add(wheelTab);
+            tabs.Items.Add(new TabItem { Header = "Transmission", Content = BuildLiveTelemetryTab() });
+            tabs.Items.Add(new TabItem { Header = "Wheel Configuration", Content = BuildWheelConfigurationTab() });
+            tabs.Items.Add(new TabItem { Header = "Safety Settings", Content = BuildSafetySettingsTab() });
+            tabs.Items.Add(new TabItem { Header = "Telemetry Diagnostics", Content = BuildTelemetryDiagnosticsTab() });
+            tabs.Items.Add(new TabItem { Header = "Device Information", Content = BuildDeviceInformationTab() });
             Grid.SetRow(tabs, 2);
             root.Children.Add(tabs);
 
@@ -322,6 +347,7 @@ namespace VirtualTCU.App
             Grid liveGrid = new Grid { Margin = new Thickness(6, 10, 6, 6) };
             liveGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Gauges
             liveGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Status
+            liveGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // D/S Scheduling Expander
             liveGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Log
 
             // Primary Telemetry & Pedal Gauges
@@ -425,6 +451,72 @@ namespace VirtualTCU.App
             Grid.SetRow(statusBox, 1);
             liveGrid.Children.Add(statusBox);
 
+            // D/S Automatic Scheduling Expander (Manual M remains independent)
+            Expander schedExp = new Expander
+            {
+                Header = "Automatic Scheduling (D / S Mode RPM Thresholds & Cooldowns — M Mode Independent)",
+                Foreground = Brushes.LightSkyBlue,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 8),
+                IsExpanded = false
+            };
+            Border schedBox = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(24, 30, 40)),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(10),
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            StackPanel schedStack = new StackPanel();
+            _txtDUpLight = MakeSmallNumBox("0.46"); _txtDUpHeavy = MakeSmallNumBox("0.80");
+            _txtDDnCoast = MakeSmallNumBox("0.22"); _txtDDnBrake = MakeSmallNumBox("0.32");
+            _txtDHyst = MakeSmallNumBox("0.00"); _txtDCooldown = MakeSmallNumBox("450");
+            _txtSUpLight = MakeSmallNumBox("0.60"); _txtSUpHeavy = MakeSmallNumBox("0.90");
+            _txtSDnCoast = MakeSmallNumBox("0.34"); _txtSDnBrake = MakeSmallNumBox("0.48");
+            _txtSHyst = MakeSmallNumBox("0.00"); _txtSCooldown = MakeSmallNumBox("300");
+
+            StackPanel dRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+            dRow.Children.Add(new TextBlock { Text = "D Mode:", Width = 62, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
+            dRow.Children.Add(new TextBlock { Text = "UpL:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 2, 0), FontSize = 11 }); dRow.Children.Add(_txtDUpLight);
+            dRow.Children.Add(new TextBlock { Text = "UpH:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0), FontSize = 11 }); dRow.Children.Add(_txtDUpHeavy);
+            dRow.Children.Add(new TextBlock { Text = "DnC:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0), FontSize = 11 }); dRow.Children.Add(_txtDDnCoast);
+            dRow.Children.Add(new TextBlock { Text = "DnB:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0), FontSize = 11 }); dRow.Children.Add(_txtDDnBrake);
+            dRow.Children.Add(new TextBlock { Text = "Hyst:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0), FontSize = 11 }); dRow.Children.Add(_txtDHyst);
+            dRow.Children.Add(new TextBlock { Text = "Cool(ms):", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0), FontSize = 11 }); dRow.Children.Add(_txtDCooldown);
+            schedStack.Children.Add(dRow);
+
+            StackPanel sRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+            sRow.Children.Add(new TextBlock { Text = "S Mode:", Width = 62, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
+            sRow.Children.Add(new TextBlock { Text = "UpL:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 2, 0), FontSize = 11 }); sRow.Children.Add(_txtSUpLight);
+            sRow.Children.Add(new TextBlock { Text = "UpH:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0), FontSize = 11 }); sRow.Children.Add(_txtSUpHeavy);
+            sRow.Children.Add(new TextBlock { Text = "DnC:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0), FontSize = 11 }); sRow.Children.Add(_txtSDnCoast);
+            sRow.Children.Add(new TextBlock { Text = "DnB:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0), FontSize = 11 }); sRow.Children.Add(_txtSDnBrake);
+            sRow.Children.Add(new TextBlock { Text = "Hyst:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0), FontSize = 11 }); sRow.Children.Add(_txtSHyst);
+            sRow.Children.Add(new TextBlock { Text = "Cool(ms):", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0), FontSize = 11 }); sRow.Children.Add(_txtSCooldown);
+            schedStack.Children.Add(sRow);
+
+            StackPanel schedBtnRow = new StackPanel { Orientation = Orientation.Horizontal };
+            Button btnApplySched = MakeActionButton("Apply & Save Schedule", Color.FromRgb(46, 125, 50));
+            btnApplySched.Click += (s, e) => ApplyScheduleSettingsFromUi();
+            Button btnResetSched = MakeActionButton("Reset Defaults", Color.FromRgb(71, 85, 105));
+            btnResetSched.Click += (s, e) =>
+            {
+                TransmissionScheduleSettings def = TransmissionScheduleSettings.CreateDefault();
+                PopulateScheduleSettingsUi(def);
+                _controller.ApplyScheduleSettings(def);
+                SaveUserSettings();
+                _schedStatusText.Text = "Reset D/S scheduling to safe defaults (no restart required).";
+            };
+            _schedStatusText = new TextBlock { Text = "Normalized RPM (0.0=Idle, 1.0=Redline). No restart required.", Foreground = Brushes.Silver, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            schedBtnRow.Children.Add(btnApplySched);
+            schedBtnRow.Children.Add(btnResetSched);
+            schedBtnRow.Children.Add(_schedStatusText);
+            schedStack.Children.Add(schedBtnRow);
+            schedBox.Child = schedStack;
+            schedExp.Content = schedBox;
+            Grid.SetRow(schedExp, 2);
+            liveGrid.Children.Add(schedExp);
+
             // Event Log
             _logList = new ListBox
             {
@@ -433,7 +525,7 @@ namespace VirtualTCU.App
                 FontFamily = new FontFamily("Consolas"),
                 FontSize = 12
             };
-            Grid.SetRow(_logList, 2);
+            Grid.SetRow(_logList, 3);
             liveGrid.Children.Add(_logList);
 
             return liveGrid;
@@ -490,13 +582,19 @@ namespace VirtualTCU.App
             mapStack.Children.Add(new TextBlock { Text = "2. Input Mapping, Inversion & Calibration", FontSize = 14, FontWeight = FontWeights.Bold, Foreground = Brushes.LightSkyBlue, Margin = new Thickness(0, 0, 0, 8) });
 
             StackPanel nameRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-            nameRow.Children.Add(new TextBlock { Text = "Profile Name:", Width = 95, VerticalAlignment = VerticalAlignment.Center });
-            _txtProfileName = new TextBox { Width = 280, Margin = new Thickness(0, 0, 16, 0) };
+            nameRow.Children.Add(new TextBlock { Text = "Profile Name:", Width = 88, VerticalAlignment = VerticalAlignment.Center });
+            _txtProfileName = new TextBox { Width = 230, Margin = new Thickness(0, 0, 12, 0) };
             _txtProfileName.TextChanged += (s, e) => ValidateDraftProfileUi();
             nameRow.Children.Add(_txtProfileName);
-            nameRow.Children.Add(new TextBlock { Text = "XInput Slot:", Width = 78, VerticalAlignment = VerticalAlignment.Center });
-            _cmbSlot = new ComboBox { Width = 70 };
-            for (int i = 0; i < 4; i++) _cmbSlot.Items.Add(i);
+            nameRow.Children.Add(new TextBlock { Text = "Protocol:", Width = 58, VerticalAlignment = VerticalAlignment.Center });
+            _cmbProtocol = new ComboBox { Width = 105, Margin = new Thickness(0, 0, 12, 0) };
+            _cmbProtocol.Items.Add("XInput");
+            _cmbProtocol.Items.Add("DirectInput");
+            _cmbProtocol.SelectionChanged += (s, e) => ValidateDraftProfileUi();
+            nameRow.Children.Add(_cmbProtocol);
+            nameRow.Children.Add(new TextBlock { Text = "Slot/JoyID:", Width = 70, VerticalAlignment = VerticalAlignment.Center });
+            _cmbSlot = new ComboBox { Width = 60 };
+            for (int i = 0; i < 16; i++) _cmbSlot.Items.Add(i);
             _cmbSlot.SelectionChanged += (s, e) => ValidateDraftProfileUi();
             nameRow.Children.Add(_cmbSlot);
             mapStack.Children.Add(nameRow);
@@ -605,6 +703,279 @@ namespace VirtualTCU.App
             return scroll;
         }
 
+        private UIElement BuildSafetySettingsTab()
+        {
+            ScrollViewer scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            StackPanel stack = new StackPanel { Margin = new Thickness(8, 10, 8, 10) };
+
+            // 1. Locked Mandatory Protections (Cannot be disabled)
+            Border lockBox = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(32, 24, 34)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(140, 50, 50)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(12),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            StackPanel lockStack = new StackPanel();
+            lockStack.Children.Add(new TextBlock { Text = "1. Mandatory Protections (LOCKED — Cannot Be Disabled)", FontSize = 14, FontWeight = FontWeights.Bold, Foreground = Brushes.LightSalmon, Margin = new Thickness(0, 0, 0, 6) });
+            string[] lockedItems = new string[]
+            {
+                "[LOCKED] ETS2 Foreground Ownership Required Before Every Live Keyboard Input (Never Sends To Other Apps)",
+                "[LOCKED] Valid & Connected Telemetry Required (Disconnected / Malformed Telemetry Always Disarms)",
+                "[LOCKED] Telemetry Stale Guard Active (Timeout Bounded Safely To 300-1500 ms)",
+                "[LOCKED] Input Device Integrity & Wheel Disconnect Protection (Reconnect Never Auto-Arms)",
+                "[LOCKED] Execution Integrity (Guaranteed Key-Up Pulse; SendInput Failure Disarms)",
+                "[LOCKED] Sequential Shifter Configuration Required (shifter_type='manual') & Global ESC/F12 Emergency Disarm"
+            };
+            for (int i = 0; i < lockedItems.Length; i++)
+            {
+                lockStack.Children.Add(new CheckBox
+                {
+                    Content = lockedItems[i],
+                    IsChecked = true,
+                    IsEnabled = false,
+                    Foreground = Brushes.LightGray,
+                    FontSize = 12,
+                    Margin = new Thickness(0, 2, 0, 2)
+                });
+            }
+            lockBox.Child = lockStack;
+            stack.Children.Add(lockBox);
+
+            // 2. Configurable Non-Critical Safety Policies
+            Border cfgBox = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(28, 34, 45)),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(12),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            StackPanel cfgStack = new StackPanel();
+            cfgStack.Children.Add(new TextBlock { Text = "2. Configurable Safety Policies (Restart Required: No)", FontSize = 14, FontWeight = FontWeights.Bold, Foreground = Brushes.LightSkyBlue, Margin = new Thickness(0, 0, 0, 8) });
+
+            _cmbPausedAction = MakeActionCombo(includeWarning: true);
+            _cmbEngineOffAction = MakeActionCombo(includeWarning: true);
+            _cmbFocusLostAction = MakeActionCombo(includeWarning: false); // Suspended or Disarmed only!
+            _cmbNeutRevAction = MakeActionCombo(includeWarning: false);
+
+            cfgStack.Children.Add(BuildPolicyRow("ETS2 Paused Behavior:", _cmbPausedAction, "Effect: Warning (auto paused), Suspended (hold armed), or Disarmed. Restart: No."));
+            cfgStack.Children.Add(BuildPolicyRow("Engine Off Behavior:", _cmbEngineOffAction, "Effect: Warning, Suspended, or Disarmed when engine_enabled=false. Restart: No."));
+            cfgStack.Children.Add(BuildPolicyRow("ETS2 Focus Lost:", _cmbFocusLostAction, "Effect: Suspended or Disarmed. Live input is ALWAYS blocked while unfocused. Restart: No."));
+            cfgStack.Children.Add(BuildPolicyRow("Neutral / Reverse Auto:", _cmbNeutRevAction, "Effect: Suspended (hold N/R, accept paddles) or Disarmed. Restart: No."));
+
+            _txtMissedLimit = MakeSmallNumBox("3");
+            _txtConfirmTimeout = MakeSmallNumBox("1100");
+            _txtStaleTimeout = MakeSmallNumBox("400");
+            _txtMinAutoSpeed = MakeSmallNumBox("3.6");
+            _txtAutoCooldown = MakeSmallNumBox("0");
+
+            cfgStack.Children.Add(BuildPolicyRow("Missed-Shift Fault Limit:", _txtMissedLimit, "Consecutive genuinely dispatched missed shifts before FAULT (1-10). Restart: No."));
+            cfgStack.Children.Add(BuildPolicyRow("Shift Confirm Timeout (ms):", _txtConfirmTimeout, "Max wait for ETS2 gear confirmation after dispatch (400-2500 ms). Restart: No."));
+            cfgStack.Children.Add(BuildPolicyRow("Telemetry Stale Timeout (ms):", _txtStaleTimeout, "Safe bounded stale-telemetry disarm threshold (300-1500 ms). Restart: No."));
+            cfgStack.Children.Add(BuildPolicyRow("Min Auto-Shift Speed (km/h):", _txtMinAutoSpeed, "Minimum speed for D/S automatic upshifts (0-30 km/h). M mode unaffected. Restart: No."));
+            cfgStack.Children.Add(BuildPolicyRow("Auto Cooldown Override (ms):", _txtAutoCooldown, "0 = use D/S mode default; otherwise 150-2000 ms. M mode unaffected. Restart: No."));
+
+            StackPanel chkRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 8) };
+            _chkAllowAutoUp = new CheckBox { Content = "Allow Automatic Upshifts (D/S)", IsChecked = true, Foreground = Brushes.White, Margin = new Thickness(0, 0, 20, 0) };
+            _chkAllowAutoDown = new CheckBox { Content = "Allow Automatic Downshifts (D/S)", IsChecked = true, Foreground = Brushes.White };
+            chkRow.Children.Add(_chkAllowAutoUp);
+            chkRow.Children.Add(_chkAllowAutoDown);
+            cfgStack.Children.Add(chkRow);
+
+            StackPanel btnRow = new StackPanel { Orientation = Orientation.Horizontal };
+            Button btnApplySafety = MakeActionButton("Apply & Save Safety Policies", Color.FromRgb(46, 125, 50));
+            btnApplySafety.Click += (s, e) => ApplySafetySettingsFromUi();
+            Button btnResetSafety = MakeActionButton("Reset Defaults", Color.FromRgb(71, 85, 105));
+            btnResetSafety.Click += (s, e) =>
+            {
+                SafetyPolicySettings def = SafetyPolicySettings.CreateDefault();
+                PopulateSafetySettingsUi(def);
+                _controller.ApplySafetyPolicy(def);
+                SaveUserSettings();
+                _safetyStatusText.Text = "Reset safety policies to safe defaults.";
+            };
+            _safetyStatusText = new TextBlock { Text = "Changes apply immediately without restart.", Foreground = Brushes.Khaki, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0), FontSize = 12 };
+            btnRow.Children.Add(btnApplySafety);
+            btnRow.Children.Add(btnResetSafety);
+            btnRow.Children.Add(_safetyStatusText);
+            cfgStack.Children.Add(btnRow);
+
+            cfgBox.Child = cfgStack;
+            stack.Children.Add(cfgBox);
+            scroll.Content = stack;
+            return scroll;
+        }
+
+        private UIElement BuildTelemetryDiagnosticsTab()
+        {
+            Border box = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(28, 34, 45)),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(14),
+                Margin = new Thickness(8, 10, 8, 10)
+            };
+            StackPanel stack = new StackPanel();
+            stack.Children.Add(new TextBlock { Text = "Live Telemetry, Foreground & Shift Verification Diagnostics", FontSize = 15, FontWeight = FontWeights.Bold, Foreground = Brushes.LightSkyBlue, Margin = new Thickness(0, 0, 0, 10) });
+
+            _diagTelHealthText = new TextBlock { Text = "Telemetry Health: --", FontSize = 13, Margin = new Thickness(0, 3, 0, 3) };
+            _diagLastUpdateText = new TextBlock { Text = "Last Successful Telemetry Update: --", FontSize = 13, Margin = new Thickness(0, 3, 0, 3) };
+            _diagAgeHzText = new TextBlock { Text = "Telemetry Age & Polling Rate: --", FontSize = 13, Margin = new Thickness(0, 3, 0, 3) };
+            _diagFgText = new TextBlock { Text = "Foreground Window & Process: --", FontSize = 13, Foreground = Brushes.Khaki, Margin = new Thickness(0, 3, 0, 3) };
+            _diagLastShiftText = new TextBlock { Text = "Last Shift Command & Confirmation Outcome: --", FontSize = 13, Margin = new Thickness(0, 3, 0, 3) };
+            _diagMissedText = new TextBlock { Text = "Consecutive Missed-Shift Counter: 0 / 3", FontSize = 13, Foreground = Brushes.LightGreen, Margin = new Thickness(0, 3, 0, 3) };
+            _diagInterlockText = new TextBlock { Text = "Active Safety Interlock / Suspension / Warning: None", FontSize = 13, Foreground = Brushes.LightSalmon, Margin = new Thickness(0, 3, 0, 3) };
+            _diagPerfText = new TextBlock { Text = "UI & Loop Performance: --", FontSize = 12, Foreground = Brushes.Silver, Margin = new Thickness(0, 8, 0, 3) };
+
+            stack.Children.Add(_diagTelHealthText);
+            stack.Children.Add(_diagLastUpdateText);
+            stack.Children.Add(_diagAgeHzText);
+            stack.Children.Add(_diagFgText);
+            stack.Children.Add(_diagLastShiftText);
+            stack.Children.Add(_diagMissedText);
+            stack.Children.Add(_diagInterlockText);
+            stack.Children.Add(_diagPerfText);
+            box.Child = stack;
+            return box;
+        }
+
+        private UIElement BuildDeviceInformationTab()
+        {
+            Border box = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(28, 34, 45)),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(14),
+                Margin = new Thickness(8, 10, 8, 10)
+            };
+            StackPanel stack = new StackPanel();
+            DockPanel header = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            Button btnRefresh = MakeSmallButton("Refresh Connected Devices");
+            btnRefresh.Click += (s, e) => RefreshDiscoveredDevices();
+            DockPanel.SetDock(btnRefresh, Dock.Right);
+            header.Children.Add(btnRefresh);
+            header.Children.Add(new TextBlock { Text = "Connected Steering Wheels & Game Controllers (XInput + DirectInput/HID)", FontSize = 14, FontWeight = FontWeights.Bold, Foreground = Brushes.LightSkyBlue, VerticalAlignment = VerticalAlignment.Center });
+            stack.Children.Add(header);
+
+            _devInfoList = new ListBox
+            {
+                Height = 160,
+                Background = new SolidColorBrush(Color.FromRgb(15, 19, 26)),
+                Foreground = Brushes.White,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 12,
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            _devInfoActiveText = new TextBlock { Text = "Active Wheel Profile: --", FontSize = 13, Margin = new Thickness(0, 3, 0, 3) };
+            _devInfoVehicleText = new TextBlock { Text = "Active ETS2 Vehicle & Gearbox: --", FontSize = 13, Foreground = Brushes.Silver, Margin = new Thickness(0, 3, 0, 3) };
+            stack.Children.Add(_devInfoList);
+            stack.Children.Add(_devInfoActiveText);
+            stack.Children.Add(_devInfoVehicleText);
+            box.Child = stack;
+            return box;
+        }
+
+        private ComboBox MakeActionCombo(bool includeWarning)
+        {
+            ComboBox cmb = new ComboBox { Width = 115, Margin = new Thickness(0, 0, 10, 0) };
+            if (includeWarning) cmb.Items.Add(SafetyPolicyAction.Warning);
+            cmb.Items.Add(SafetyPolicyAction.Suspended);
+            cmb.Items.Add(SafetyPolicyAction.Disarmed);
+            return cmb;
+        }
+
+        private StackPanel BuildPolicyRow(string label, FrameworkElement control, string desc)
+        {
+            StackPanel row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+            row.Children.Add(new TextBlock { Text = label, Width = 175, VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold, FontSize = 12 });
+            row.Children.Add(control);
+            row.Children.Add(new TextBlock { Text = desc, VerticalAlignment = VerticalAlignment.Center, Foreground = Brushes.Silver, FontSize = 11, Margin = new Thickness(8, 0, 0, 0) });
+            return row;
+        }
+
+        private void PopulateSafetySettingsUi(SafetyPolicySettings sp)
+        {
+            if (sp == null || _cmbPausedAction == null) return;
+            _cmbPausedAction.SelectedItem = sp.GamePausedAction;
+            _cmbEngineOffAction.SelectedItem = sp.EngineOffAction;
+            _cmbFocusLostAction.SelectedItem = sp.FocusLostAction;
+            _cmbNeutRevAction.SelectedItem = sp.NeutralReverseAutoAction;
+            _txtMissedLimit.Text = sp.MissedShiftFaultThreshold.ToString(CultureInfo.InvariantCulture);
+            _txtConfirmTimeout.Text = sp.ShiftConfirmTimeoutMs.ToString(CultureInfo.InvariantCulture);
+            _txtStaleTimeout.Text = sp.TelemetryStaleTimeoutMs.ToString(CultureInfo.InvariantCulture);
+            _txtMinAutoSpeed.Text = sp.MinAutoShiftSpeedKmh.ToString("0.#", CultureInfo.InvariantCulture);
+            _txtAutoCooldown.Text = sp.AutoGearCooldownMs.ToString(CultureInfo.InvariantCulture);
+            _chkAllowAutoUp.IsChecked = sp.AllowAutoUpshift;
+            _chkAllowAutoDown.IsChecked = sp.AllowAutoDownshift;
+        }
+
+        private void ApplySafetySettingsFromUi()
+        {
+            SafetyPolicySettings sp = new SafetyPolicySettings
+            {
+                GamePausedAction = _cmbPausedAction.SelectedItem is SafetyPolicyAction ? (SafetyPolicyAction)_cmbPausedAction.SelectedItem : SafetyPolicyAction.Disarmed,
+                EngineOffAction = _cmbEngineOffAction.SelectedItem is SafetyPolicyAction ? (SafetyPolicyAction)_cmbEngineOffAction.SelectedItem : SafetyPolicyAction.Disarmed,
+                FocusLostAction = _cmbFocusLostAction.SelectedItem is SafetyPolicyAction ? (SafetyPolicyAction)_cmbFocusLostAction.SelectedItem : SafetyPolicyAction.Disarmed,
+                NeutralReverseAutoAction = _cmbNeutRevAction.SelectedItem is SafetyPolicyAction ? (SafetyPolicyAction)_cmbNeutRevAction.SelectedItem : SafetyPolicyAction.Suspended,
+                MissedShiftFaultThreshold = (int)ParseFloatOr(_txtMissedLimit.Text, 3f),
+                ShiftConfirmTimeoutMs = (int)ParseFloatOr(_txtConfirmTimeout.Text, 1100f),
+                TelemetryStaleTimeoutMs = (int)ParseFloatOr(_txtStaleTimeout.Text, 400f),
+                MinAutoShiftSpeedKmh = ParseFloatOr(_txtMinAutoSpeed.Text, 3.6f),
+                AutoGearCooldownMs = (int)ParseFloatOr(_txtAutoCooldown.Text, 0f),
+                AllowAutoUpshift = _chkAllowAutoUp.IsChecked == true,
+                AllowAutoDownshift = _chkAllowAutoDown.IsChecked == true
+            }.CloneAndClamp();
+
+            PopulateSafetySettingsUi(sp);
+            _controller.ApplySafetyPolicy(sp);
+            SaveUserSettings();
+            _safetyStatusText.Text = "Safety policies applied & saved (mandatory locks preserved).";
+        }
+
+        private void PopulateScheduleSettingsUi(TransmissionScheduleSettings sc)
+        {
+            if (sc == null || _txtDUpLight == null) return;
+            _txtDUpLight.Text = sc.DriveUpshiftLightNorm.ToString("0.00", CultureInfo.InvariantCulture);
+            _txtDUpHeavy.Text = sc.DriveUpshiftHeavyNorm.ToString("0.00", CultureInfo.InvariantCulture);
+            _txtDDnCoast.Text = sc.DriveDownshiftCoastNorm.ToString("0.00", CultureInfo.InvariantCulture);
+            _txtDDnBrake.Text = sc.DriveDownshiftBrakingNorm.ToString("0.00", CultureInfo.InvariantCulture);
+            _txtDHyst.Text = sc.DriveDownshiftHysteresisNorm.ToString("0.00", CultureInfo.InvariantCulture);
+            _txtDCooldown.Text = sc.DriveCooldownMs.ToString(CultureInfo.InvariantCulture);
+
+            _txtSUpLight.Text = sc.SportUpshiftLightNorm.ToString("0.00", CultureInfo.InvariantCulture);
+            _txtSUpHeavy.Text = sc.SportUpshiftHeavyNorm.ToString("0.00", CultureInfo.InvariantCulture);
+            _txtSDnCoast.Text = sc.SportDownshiftCoastNorm.ToString("0.00", CultureInfo.InvariantCulture);
+            _txtSDnBrake.Text = sc.SportDownshiftBrakingNorm.ToString("0.00", CultureInfo.InvariantCulture);
+            _txtSHyst.Text = sc.SportDownshiftHysteresisNorm.ToString("0.00", CultureInfo.InvariantCulture);
+            _txtSCooldown.Text = sc.SportCooldownMs.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private void ApplyScheduleSettingsFromUi()
+        {
+            TransmissionScheduleSettings sc = new TransmissionScheduleSettings
+            {
+                DriveUpshiftLightNorm = ParseFloatOr(_txtDUpLight.Text, 0.46f),
+                DriveUpshiftHeavyNorm = ParseFloatOr(_txtDUpHeavy.Text, 0.80f),
+                DriveDownshiftCoastNorm = ParseFloatOr(_txtDDnCoast.Text, 0.22f),
+                DriveDownshiftBrakingNorm = ParseFloatOr(_txtDDnBrake.Text, 0.32f),
+                DriveDownshiftHysteresisNorm = ParseFloatOr(_txtDHyst.Text, 0.00f),
+                DriveCooldownMs = (int)ParseFloatOr(_txtDCooldown.Text, 450f),
+                SportUpshiftLightNorm = ParseFloatOr(_txtSUpLight.Text, 0.60f),
+                SportUpshiftHeavyNorm = ParseFloatOr(_txtSUpHeavy.Text, 0.90f),
+                SportDownshiftCoastNorm = ParseFloatOr(_txtSDnCoast.Text, 0.34f),
+                SportDownshiftBrakingNorm = ParseFloatOr(_txtSDnBrake.Text, 0.48f),
+                SportDownshiftHysteresisNorm = ParseFloatOr(_txtSHyst.Text, 0.00f),
+                SportCooldownMs = (int)ParseFloatOr(_txtSCooldown.Text, 300f)
+            }.CloneAndClamp();
+
+            PopulateScheduleSettingsUi(sc);
+            _controller.ApplyScheduleSettings(sc);
+            SaveUserSettings();
+            _schedStatusText.Text = "D/S scheduling applied & saved (M mode remains independent).";
+        }
+
         private StackPanel BuildAxisRow(string label, ComboBox cmb, string captureKey, CheckBox chkInv, TextBox dzIn, TextBox dzOut, TextBox rawMin, TextBox rawMax)
         {
             StackPanel row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
@@ -690,14 +1061,20 @@ namespace VirtualTCU.App
         {
             _discoveredDevices = DeviceDiscoveryService.DiscoverConnectedDevices();
             _deviceList.Items.Clear();
+            if (_devInfoList != null) _devInfoList.Items.Clear();
             if (_discoveredDevices.Count == 0)
             {
-                _deviceList.Items.Add("No connected XInput or HID wheel/gamepad devices detected.");
+                string emptyMsg = "No connected XInput or DirectInput/HID wheel/gamepad devices detected.";
+                _deviceList.Items.Add(emptyMsg);
+                if (_devInfoList != null) _devInfoList.Items.Add(emptyMsg);
             }
             else
             {
                 for (int i = 0; i < _discoveredDevices.Count; i++)
+                {
                     _deviceList.Items.Add(_discoveredDevices[i].DisplayLine);
+                    if (_devInfoList != null) _devInfoList.Items.Add(_discoveredDevices[i].DisplayLine);
+                }
             }
         }
 
@@ -706,11 +1083,21 @@ namespace VirtualTCU.App
             int idx = _deviceList.SelectedIndex;
             if (idx < 0 || idx >= _discoveredDevices.Count) return;
             DiscoveredDeviceInfo dev = _discoveredDevices[idx];
-            if (dev.XInputSlot >= 0 && dev.XInputSlot <= 3)
+            string proto = string.IsNullOrEmpty(dev.Protocol) ? "XInput" : dev.Protocol;
+            if (_cmbProtocol != null) _cmbProtocol.SelectedItem = proto;
+            if (dev.XInputSlot >= 0 && dev.XInputSlot <= 15)
             {
                 _cmbSlot.SelectedItem = dev.XInputSlot;
-                if (string.IsNullOrWhiteSpace(_txtProfileName.Text) || _txtProfileName.Text.StartsWith("Rampage"))
-                    _txtProfileName.Text = dev.DeviceName + (dev.IsVerifiedCompatible ? " (Verified)" : " (Custom)");
+                _txtProfileName.Text = dev.DeviceName + (dev.IsVerifiedCompatible ? " (Verified)" : " (Custom)");
+            }
+            if (string.Equals(proto, "DirectInput", StringComparison.OrdinalIgnoreCase))
+            {
+                WheelProfile diDef = DirectInputWheelReader.CreateGenericDirectInputDefault(dev.XInputSlot);
+                diDef.ProfileName = dev.DeviceName + " (DirectInput)";
+                diDef.DeviceName = dev.DeviceName;
+                diDef.UsbVid = dev.UsbVid;
+                diDef.UsbPid = dev.UsbPid;
+                PopulateWheelConfigFromProfile(diDef);
             }
         }
 
@@ -723,10 +1110,13 @@ namespace VirtualTCU.App
         private void ProcessInteractiveCapture(RawControllerState raw)
         {
             if (string.IsNullOrEmpty(_captureTarget) || raw == null || !raw.IsConnected) return;
+            bool isDi = string.Equals(raw.Protocol, "DirectInput", StringComparison.OrdinalIgnoreCase);
 
             if (_captureTarget == "Accelerator" || _captureTarget == "Brake")
             {
-                InputAxisSource detectedAxis = XInputWheelReader.DetectActiveAxis(raw);
+                InputAxisSource detectedAxis = isDi
+                    ? DirectInputWheelReader.DetectActiveDiAxis(raw)
+                    : XInputWheelReader.DetectActiveAxis(raw);
                 if (detectedAxis != InputAxisSource.None)
                 {
                     if (_captureTarget == "Accelerator") _cmbAccAxis.SelectedItem = detectedAxis;
@@ -737,7 +1127,9 @@ namespace VirtualTCU.App
             }
             else
             {
-                InputButtonSource detectedBtn = XInputWheelReader.DetectPressedButton(raw.ButtonsMask);
+                InputButtonSource detectedBtn = isDi
+                    ? DirectInputWheelReader.DetectPressedDiButton(raw.DiButtonsMask)
+                    : XInputWheelReader.DetectPressedButton(raw.ButtonsMask);
                 if (detectedBtn != InputButtonSource.None)
                 {
                     if (_captureTarget == "LeftPaddle") _cmbLeftPaddle.SelectedItem = detectedBtn;
@@ -756,6 +1148,8 @@ namespace VirtualTCU.App
             try
             {
                 _txtProfileName.Text = p.ProfileName ?? "Custom Profile";
+                if (_cmbProtocol != null)
+                    _cmbProtocol.SelectedItem = string.Equals(p.Protocol, "DirectInput", StringComparison.OrdinalIgnoreCase) ? "DirectInput" : "XInput";
                 _cmbSlot.SelectedItem = p.SlotIndex;
                 _cmbAccAxis.SelectedItem = p.Accelerator != null ? p.Accelerator.Source : InputAxisSource.RightTrigger;
                 _chkAccInvert.IsChecked = p.Accelerator != null && p.Accelerator.Inverted;
@@ -792,17 +1186,18 @@ namespace VirtualTCU.App
             InputButtonSource rp = _cmbRightPaddle.SelectedItem is InputButtonSource ? (InputButtonSource)_cmbRightPaddle.SelectedItem : InputButtonSource.None;
             InputButtonSource mb = _cmbModeButton.SelectedItem is InputButtonSource ? (InputButtonSource)_cmbModeButton.SelectedItem : InputButtonSource.None;
 
+            string proto = (_cmbProtocol != null && _cmbProtocol.SelectedItem is string) ? (string)_cmbProtocol.SelectedItem : "XInput";
             return new WheelProfile
             {
                 SchemaVersion = 1,
                 ProfileId = active.ProfileId ?? "custom_wheel_profile",
                 ProfileName = (_txtProfileName.Text ?? "").Trim(),
-                DeviceName = active.DeviceName ?? "Generic XInput Wheel",
-                Protocol = "XInput",
+                DeviceName = active.DeviceName ?? (proto == "DirectInput" ? "DirectInput Wheel" : "Generic XInput Wheel"),
+                Protocol = proto,
                 SlotIndex = slot,
                 UsbVid = active.UsbVid ?? "",
                 UsbPid = active.UsbPid ?? "",
-                IsVerifiedCompatible = active.IsVerifiedCompatible && accSrc == InputAxisSource.RightTrigger && brkSrc == InputAxisSource.LeftTrigger && lp == InputButtonSource.LeftShoulder_LB && rp == InputButtonSource.RightShoulder_RB,
+                IsVerifiedCompatible = proto == "XInput" && active.IsVerifiedCompatible && accSrc == InputAxisSource.RightTrigger && brkSrc == InputAxisSource.LeftTrigger && lp == InputButtonSource.LeftShoulder_LB && rp == InputButtonSource.RightShoulder_RB,
                 PaddleDebounceMs = _controller.Config.PaddleDebounceMs,
                 Accelerator = new AxisMapping
                 {
@@ -947,9 +1342,11 @@ namespace VirtualTCU.App
         {
             AppSettingsStore.Save(_settingsPath, new AppUserSettings
             {
-                SchemaVersion = 1,
+                SchemaVersion = 2,
                 EnableInGameHud = _hudEnabled,
-                ActiveWheelProfilePath = _activeWheelProfilePath ?? ""
+                ActiveWheelProfilePath = _activeWheelProfilePath ?? "",
+                SafetyPolicy = _controller.GetSafetyPolicy(),
+                ScheduleSettings = _controller.GetScheduleSettings()
             });
         }
 
@@ -1020,12 +1417,24 @@ namespace VirtualTCU.App
             InputSnapshot inp = snap.Input;
             TcuTickResult tcu = snap.Tcu;
 
-            // Visually distinct banner for Disarmed vs Armed Dry-Run vs Armed Live (frozen brushes + diff updates)
-            if (!tcu.IsArmed)
+            // Visually distinct banner for Faulted, Suspended, Disarmed, Armed Dry-Run, and Armed Live
+            if (tcu.State == TcuState.Faulted)
+            {
+                UiDiffHelper.SetBg(_bannerBorder, BrushBannerFaulted);
+                UiDiffHelper.SetText(_bannerText, "FAULTED — CONTROL HALTED (DISARMED)");
+                UiDiffHelper.SetText(_bannerSubText, (tcu.LastDisarmReason ?? "Faulted") + " | Click 'Reset Fault' or re-ARM after checking ETS2.");
+            }
+            else if (!tcu.IsArmed)
             {
                 UiDiffHelper.SetBg(_bannerBorder, BrushBannerDisarmed);
                 UiDiffHelper.SetText(_bannerText, "TELEMETRY-ONLY (DISARMED)");
                 UiDiffHelper.SetText(_bannerSubText, "Safe passive monitoring. Hold LB+RB 0.5s or click ARM to enable.");
+            }
+            else if (tcu.State == TcuState.Suspended)
+            {
+                UiDiffHelper.SetBg(_bannerBorder, BrushBannerSuspended);
+                UiDiffHelper.SetText(_bannerText, "ARMED — SUSPENDED (LIVE INPUT BLOCKED)");
+                UiDiffHelper.SetText(_bannerSubText, tcu.SuspendedReason ?? "Temporarily suspended by safety policy.");
             }
             else if (snap.IsDryRun)
             {
@@ -1133,6 +1542,31 @@ namespace VirtualTCU.App
             UiDiffHelper.SetText(_lastDisarmText, "Last Disarm / Safety Reason: " + (string.IsNullOrEmpty(tcu.LastDisarmReason) ? "None" : tcu.LastDisarmReason));
             UiDiffHelper.SetText(_lastShiftText, "Last Shift Request: " + snap.LastShiftSummary);
 
+            // Telemetry Diagnostics & Device Information tabs (diff-only updates)
+            if (_diagTelHealthText != null)
+            {
+                UiDiffHelper.SetText(_diagTelHealthText, "Telemetry Health: " + snap.TelemetryHealth + " (Connected=" + (tel.IsConnected ? "YES" : "NO") + ", Paused=" + (tel.GamePaused ? "YES" : "NO") + ", Engine=" + (tel.EngineEnabled ? "ON" : "OFF") + ")");
+                string lastUpd = snap.LastSuccessfulTelemetryUtc == DateTime.MinValue ? "Never" : snap.LastSuccessfulTelemetryUtc.ToLocalTime().ToString("HH:mm:ss.fff");
+                UiDiffHelper.SetText(_diagLastUpdateText, "Last Successful Telemetry Update: " + lastUpd);
+                UiDiffHelper.SetText(_diagAgeHzText, string.Format("Telemetry Age: {0} | Poll Rate: {1:F1} Hz | HTTP Latency: {2:F2} ms", freshStr, snap.TelemetryPollHz, snap.TelemetryPollDurationMs));
+                UiDiffHelper.SetText(_diagFgText, string.Format("Foreground Process: '{0}' | Decision: {1} | Live Input Authorized: {2}", snap.ForegroundProcessName ?? "", snap.ForegroundDecision, snap.IsEts2Foreground ? "YES" : "NO"));
+                UiDiffHelper.SetText(_diagLastShiftText, string.Format("Last Shift: {0} | Confirmation Outcome: {1}", snap.LastShiftSummary, tcu.LastOutcome));
+                UiDiffHelper.SetText(_diagMissedText, string.Format("Consecutive Missed Shifts: {0} / {1}", tcu.ConsecutiveMissedShifts, tcu.MaxConsecutiveMissedShifts));
+                string activeBlock = !string.IsNullOrEmpty(tcu.SuspendedReason) ? tcu.SuspendedReason
+                    : (!string.IsNullOrEmpty(tcu.ActiveWarningMessage) ? tcu.ActiveWarningMessage
+                    : (string.IsNullOrEmpty(tcu.SafetyInterlockReason) ? "None (Clear)" : tcu.SafetyInterlockReason));
+                UiDiffHelper.SetText(_diagInterlockText, "Active Interlock / Suspension / Warning: " + activeBlock);
+                UiDiffHelper.SetText(_diagPerfText, string.Format("UI: {0:F1} Hz | Disp Latency: {1:F1} ms | Loop: {2:F1} ms | Diagnosis: {3}", _currentUiHz, _lastDispLatencyMs, snap.ControllerTickDurationMs, _lastDiagnosis));
+            }
+            if (_devInfoActiveText != null)
+            {
+                string rawProto = (snap.RawInput != null && !string.IsNullOrEmpty(snap.RawInput.Protocol)) ? snap.RawInput.Protocol : "XInput";
+                UiDiffHelper.SetText(_devInfoActiveText, string.Format("Active Wheel Profile: {0} | Protocol: {1} | Slot: {2} | Connected: {3} | Valid: {4}",
+                    snap.ActiveWheelProfileName ?? "Unknown", rawProto, inp.SlotIndex, inp.IsConnected ? "YES" : "NO", snap.IsWheelProfileValid ? "YES" : "NO"));
+                UiDiffHelper.SetText(_devInfoVehicleText, string.Format("ETS2 Vehicle: {0} {1} | Gears: {2}F/{3}R | Shifter: {4} | RPM Limit: {5:F0}",
+                    tel.TruckBrand, tel.TruckName, tel.ForwardGearCount, tel.ReverseGearCount, tel.ShifterType, tel.RpmLimit));
+            }
+
             string line;
             while (_controller.TryDequeueLog(out line))
             {
@@ -1148,9 +1582,20 @@ namespace VirtualTCU.App
             // so neither DashboardWindow nor OverlayWindow stalls on D3D9Ex vs ETS2 DX11 GPU composition.
             RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
 
-            // Load persisted wheel profile if configured and valid; otherwise fall back to verified Rampage V900-S default
+            // Load persisted wheel profile, safety policies & D/S scheduling; otherwise use safe verified defaults
             WheelProfile initialWheelProfile = WheelProfile.CreateRampageV900SDefault();
             AppUserSettings saved = AppSettingsStore.Load(settingsPath);
+            if (saved.SafetyPolicy != null)
+            {
+                config.SafetyPolicy = saved.SafetyPolicy.CloneAndClamp();
+                config.TelemetryStaleTimeoutMs = config.SafetyPolicy.TelemetryStaleTimeoutMs;
+                config.ShiftVerifyTimeoutMs = config.SafetyPolicy.ShiftConfirmTimeoutMs;
+                config.MaxConsecutiveMissedShifts = config.SafetyPolicy.MissedShiftFaultThreshold;
+            }
+            if (saved.ScheduleSettings != null)
+            {
+                config.ScheduleSettings = saved.ScheduleSettings.CloneAndClamp();
+            }
             if (!string.IsNullOrWhiteSpace(saved.ActiveWheelProfilePath) && File.Exists(saved.ActiveWheelProfilePath))
             {
                 WheelProfile loaded;

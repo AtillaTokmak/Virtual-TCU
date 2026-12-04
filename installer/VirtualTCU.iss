@@ -2,7 +2,7 @@
 ; Target: Windows x64, Self-Contained .NET 8 Release
 
 #define MyAppName "Virtual TCU"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "2.0.0"
 #define MyAppPublisher "Virtual TCU Contributors"
 #define MyAppURL "https://github.com/AtillaTokmak/Virtual-TCU"
 #define MyAppExeName "VirtualTCU.exe"
@@ -31,7 +31,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 UsePreviousTasks=no
 UninstallDisplayIcon={app}\{#MyAppExeName}
-VersionInfoVersion=1.0.0.0
+VersionInfoVersion=2.0.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=Virtual TCU Installer for Euro Truck Simulator 2
 VersionInfoProductName={#MyAppName}

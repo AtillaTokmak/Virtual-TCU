@@ -20,6 +20,9 @@ namespace VirtualTCU.App
         public ForegroundDecision ForegroundDecision { get; set; }
         public string ForegroundProcessName { get; set; }
         public long TelemetryFreshnessMs { get; set; }
+        public TelemetryHealthStatus TelemetryHealth { get; set; }
+        public DateTime LastSuccessfulTelemetryUtc { get; set; }
+        public double TelemetryPollHz { get; set; }
         public long TelemetryLoopCount { get; set; }
         public long TelemetryFreshChangeCount { get; set; }
         public double TelemetryPollDurationMs { get; set; }
@@ -45,7 +48,9 @@ namespace VirtualTCU.App
 
         private readonly TcuConfig _config;
         private readonly HttpTelemetryReader _telemetry;
-        private readonly XInputWheelReader _input;
+        private readonly XInputWheelReader _xinputReader;
+        private readonly DirectInputWheelReader _directInputReader;
+        private volatile IWheelInputReader _activeInput;
         private readonly TcuStateMachine _tcu;
         private readonly StructuredShiftLogger _logger;
         private readonly SendInputShiftBackend _backend;
@@ -59,6 +64,10 @@ namespace VirtualTCU.App
         private long _telemetryLoopCount;
         private long _telemetryFreshChangeCount;
         private long _lastObservedFreshMs;
+        private DateTime _lastSuccessfulTelemetryUtc = DateTime.MinValue;
+        private long _pollWindowStartMs;
+        private long _pollsInWindow;
+        private double _telemetryPollHz;
         private bool _lastModeButtonDown;
 
         public event Action SnapshotPublished;
@@ -80,17 +89,21 @@ namespace VirtualTCU.App
         {
             _config = config ?? TcuConfig.CreateSafeDefault();
             _telemetry = new HttpTelemetryReader(_config.TelemetryEndpointUrl);
-            _input = new XInputWheelReader(_config, initialWheelProfile);
+            _xinputReader = new XInputWheelReader(_config, initialWheelProfile != null && !string.Equals(initialWheelProfile.Protocol, "DirectInput", StringComparison.OrdinalIgnoreCase) ? initialWheelProfile : null);
+            _directInputReader = new DirectInputWheelReader(_config, initialWheelProfile != null && string.Equals(initialWheelProfile.Protocol, "DirectInput", StringComparison.OrdinalIgnoreCase) ? initialWheelProfile : null);
+            _activeInput = (initialWheelProfile != null && string.Equals(initialWheelProfile.Protocol, "DirectInput", StringComparison.OrdinalIgnoreCase))
+                ? (IWheelInputReader)_directInputReader
+                : (IWheelInputReader)_xinputReader;
             _tcu = new TcuStateMachine(_config);
             _logger = new StructuredShiftLogger(logDirectory);
             _backend = new SendInputShiftBackend(_config, _logger);
 
-            WheelProfile activeWheel = _input.GetActiveProfileCopy();
+            WheelProfile activeWheel = _activeInput.GetActiveProfileCopy();
             _latestSnapshot = new DashboardSnapshot
             {
                 Telemetry = new TelemetrySnapshot(),
                 Input = new InputSnapshot(),
-                RawInput = _input.LastRawState,
+                RawInput = _activeInput.LastRawState,
                 Tcu = new TcuTickResult
                 {
                     State = TcuState.DisarmedTelemetryOnly,
@@ -102,14 +115,14 @@ namespace VirtualTCU.App
                 IsDryRun = _config.DryRunMode,
                 ActiveProfileName = _tcu.ActiveProfileName,
                 ActiveWheelProfileName = activeWheel != null ? activeWheel.ProfileName : "Unknown",
-                IsWheelProfileValid = _input.IsActiveProfileValid,
+                IsWheelProfileValid = _activeInput.IsActiveProfileValid,
                 LastShiftSummary = "None"
             };
         }
 
         public WheelProfile GetActiveWheelProfile()
         {
-            return _input.GetActiveProfileCopy();
+            return _activeInput.GetActiveProfileCopy();
         }
 
         public ProfileValidationResult ApplyWheelProfile(WheelProfile profile)
@@ -123,7 +136,11 @@ namespace VirtualTCU.App
             }
 
             WheelProfile copy = profile.Clone();
-            _input.ApplyProfile(copy);
+            IWheelInputReader targetReader = string.Equals(copy.Protocol, "DirectInput", StringComparison.OrdinalIgnoreCase)
+                ? (IWheelInputReader)_directInputReader
+                : (IWheelInputReader)_xinputReader;
+            targetReader.ApplyProfile(copy);
+            _activeInput = targetReader;
             _commandQueue.Enqueue(() =>
             {
                 if (_tcu.IsArmed)
@@ -131,12 +148,32 @@ namespace VirtualTCU.App
                     _tcu.Disarm("Wheel profile changed — re-arm explicitly");
                 }
                 _logger.WriteDiagnostic("wheel_profile_applied",
-                    string.Format("name={0} slot={1} acc={2} brk={3} lb={4} rb={5} verified={6}",
-                        copy.ProfileName, copy.SlotIndex, copy.Accelerator.Source, copy.Brake.Source,
+                    string.Format("proto={0} name={1} slot={2} acc={3} brk={4} lb={5} rb={6} verified={7}",
+                        copy.Protocol, copy.ProfileName, copy.SlotIndex, copy.Accelerator.Source, copy.Brake.Source,
                         copy.LeftPaddle, copy.RightPaddle, copy.IsVerifiedCompatible));
-                PushLog("Wheel profile applied: " + copy.ProfileName + " (Slot " + copy.SlotIndex + ")");
+                PushLog("Wheel profile applied: " + copy.ProfileName + " (" + copy.Protocol + " Slot " + copy.SlotIndex + ")");
             });
             return validation;
+        }
+
+        public TransmissionScheduleSettings GetScheduleSettings()
+        {
+            return _tcu.GetScheduleSettingsCopy();
+        }
+
+        public void ApplyScheduleSettings(TransmissionScheduleSettings settings)
+        {
+            TransmissionScheduleSettings safe = (settings ?? TransmissionScheduleSettings.CreateDefault()).CloneAndClamp();
+            _commandQueue.Enqueue(() =>
+            {
+                _tcu.ApplyScheduleSettings(safe);
+                _logger.WriteDiagnostic("schedule_updated",
+                    string.Format("D_up={0:F2}-{1:F2} D_dn={2:F2}/{3:F2} S_up={4:F2}-{5:F2}",
+                        safe.DriveUpshiftLightNorm, safe.DriveUpshiftHeavyNorm,
+                        safe.DriveDownshiftCoastNorm, safe.DriveDownshiftBrakingNorm,
+                        safe.SportUpshiftLightNorm, safe.SportUpshiftHeavyNorm));
+                PushLog("Transmission D/S schedule updated");
+            });
         }
 
         public DashboardSnapshot LatestSnapshot { get { return _latestSnapshot; } }
@@ -187,6 +224,34 @@ namespace VirtualTCU.App
             });
         }
 
+        public void ResetFault()
+        {
+            _commandQueue.Enqueue(() =>
+            {
+                _tcu.ResetFault();
+                PushLog("FAULT RESET (Disarmed)");
+            });
+        }
+
+        public SafetyPolicySettings GetSafetyPolicy()
+        {
+            return _tcu.GetSafetyPolicyCopy();
+        }
+
+        public void ApplySafetyPolicy(SafetyPolicySettings policy)
+        {
+            SafetyPolicySettings safe = (policy ?? SafetyPolicySettings.CreateDefault()).CloneAndClamp();
+            _commandQueue.Enqueue(() =>
+            {
+                _tcu.ApplySafetyPolicy(safe);
+                _logger.WriteDiagnostic("safety_policy_updated",
+                    string.Format("paused={0} engineOff={1} focusLost={2} missedLimit={3} confirmMs={4} staleMs={5}",
+                        safe.GamePausedAction, safe.EngineOffAction, safe.FocusLostAction,
+                        safe.MissedShiftFaultThreshold, safe.ShiftConfirmTimeoutMs, safe.TelemetryStaleTimeoutMs));
+                PushLog("Safety policies updated");
+            });
+        }
+
         public void SetDryRun(bool dryRun)
         {
             _commandQueue.Enqueue(() =>
@@ -231,18 +296,33 @@ namespace VirtualTCU.App
                 TelemetrySnapshot tel = _telemetry.Poll(tickStart);
                 double telPollMs = stepSw.Elapsed.TotalMilliseconds;
                 _telemetryLoopCount++;
-                if (tel.IsConnected && tel.LastFreshChangeTimestampMs != _lastObservedFreshMs)
+                _pollsInWindow++;
+                if (tickStart - _pollWindowStartMs >= 1000)
                 {
-                    _lastObservedFreshMs = tel.LastFreshChangeTimestampMs;
-                    _telemetryFreshChangeCount++;
+                    _telemetryPollHz = (_pollsInWindow * 1000.0) / Math.Max(1, tickStart - _pollWindowStartMs);
+                    _pollsInWindow = 0;
+                    _pollWindowStartMs = tickStart;
                 }
+                if (tel.IsConnected)
+                {
+                    _lastSuccessfulTelemetryUtc = DateTime.UtcNow;
+                    if (tel.LastFreshChangeTimestampMs != _lastObservedFreshMs)
+                    {
+                        _lastObservedFreshMs = tel.LastFreshChangeTimestampMs;
+                        _telemetryFreshChangeCount++;
+                    }
+                }
+                TelemetryHealthStatus telHealth = tel.EvaluateHealth(tickStart, _config.TelemetryStaleTimeoutMs);
 
-                InputSnapshot inp = _input.Poll(tickStart);
-                RawControllerState rawState = _input.LastRawState;
-                WheelProfile activeWheel = _input.GetActiveProfileCopy();
+                IWheelInputReader activeReader = _activeInput;
+                InputSnapshot inp = activeReader.Poll(tickStart);
+                RawControllerState rawState = activeReader.LastRawState;
+                WheelProfile activeWheel = activeReader.GetActiveProfileCopy();
                 if (rawState != null && rawState.IsConnected && activeWheel != null && activeWheel.OptionalModeButton != InputButtonSource.None)
                 {
-                    bool modeDown = XInputWheelReader.IsButtonPressed(rawState.ButtonsMask, activeWheel.OptionalModeButton);
+                    bool modeDown = string.Equals(activeReader.Protocol, "DirectInput", StringComparison.OrdinalIgnoreCase)
+                        ? DirectInputWheelReader.IsDiButtonPressed(rawState.DiButtonsMask, activeWheel.OptionalModeButton)
+                        : XInputWheelReader.IsButtonPressed(rawState.ButtonsMask, activeWheel.OptionalModeButton);
                     if (modeDown && !_lastModeButtonDown)
                     {
                         DrivingMode nextMode = _tcu.Mode == DrivingMode.D ? DrivingMode.S
@@ -285,6 +365,7 @@ namespace VirtualTCU.App
                 if (res.ShiftCommand != null)
                 {
                     ShiftOutcome outcome = _backend.ExecuteShift(res.ShiftCommand, tel, inp, res.Mode, res.State);
+                    _tcu.OnShiftDispatchOutcome(outcome, clock.ElapsedMilliseconds);
                     _lastShiftSummary = string.Format("{0} G{1}->G{2} [{3}] ({4})",
                         res.ShiftCommand.Direction,
                         res.ShiftCommand.FromGear,
@@ -305,6 +386,9 @@ namespace VirtualTCU.App
                     ForegroundDecision = fgRes.Decision,
                     ForegroundProcessName = fgRes.ProcessName,
                     TelemetryFreshnessMs = tel.FreshnessAgeMs(tickStart),
+                    TelemetryHealth = telHealth,
+                    LastSuccessfulTelemetryUtc = _lastSuccessfulTelemetryUtc,
+                    TelemetryPollHz = _telemetryPollHz,
                     TelemetryLoopCount = _telemetryLoopCount,
                     TelemetryFreshChangeCount = _telemetryFreshChangeCount,
                     TelemetryPollDurationMs = telPollMs,
@@ -313,7 +397,7 @@ namespace VirtualTCU.App
                     SnapshotPublishedAtMs = clock.ElapsedMilliseconds,
                     ActiveProfileName = _tcu.ActiveProfileName,
                     ActiveWheelProfileName = activeWheel != null ? activeWheel.ProfileName : "Unknown",
-                    IsWheelProfileValid = _input.IsActiveProfileValid,
+                    IsWheelProfileValid = activeReader.IsActiveProfileValid,
                     RawInput = rawState,
                     DryRunCount = _backend.DryRunCommandsLoggedCount,
                     LiveShiftCount = _backend.LiveInputsDispatchedCount,

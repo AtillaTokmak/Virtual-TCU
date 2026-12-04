@@ -87,6 +87,28 @@ namespace VirtualTCU.Tests
             Run("WheelConfig.DisconnectInvalidatesAndReconnectNeverAutoArms", Test_WheelConfigDisconnectAndReconnectSafety);
             Run("WheelConfig.SaveLoadImportExportRoundTripsCleanly", Test_WheelConfigSaveLoadRoundTrip);
 
+            // Virtual TCU 2.0 Stage A — Missed-Shift Integrity & Fault Lifecycle
+            Run("StageA.BlockedShiftIsNeverCountedAsMissed", Test_StageA_BlockedShiftNotCountedAsMissed);
+            Run("StageA.DisarmedStateNeverGeneratesMissedShiftFaults", Test_StageA_DisarmedNeverFaults);
+            Run("StageA.DelayedConfirmationAndDisplayedGearResetMissedCounter", Test_StageA_DelayedAndDisplayedGearConfirmation);
+            Run("StageA.FaultedStatePersistsUntilExplicitResetOrArm", Test_StageA_FaultedStatePersistsUntilReset);
+            Run("StageA.ExecutionErrorDisarmsWithoutFalseMissedShiftCount", Test_StageA_ExecutionErrorDisarmsCleanly);
+
+            // Virtual TCU 2.0 Stage B & C — Telemetry/Input Separation & Configurable Safety Policies
+            Run("StageB.TelemetryHealthDistinguishesConnectedPausedStaleDisconnected", Test_StageB_TelemetryHealthStates);
+            Run("StageB.FocusLostSuspendedBlocksLiveInputAndNeverSendsQueuedShift", Test_StageB_FocusLostSuspendedNoQueuedShift);
+            Run("StageC.MandatoryProtectionsCannotBeDisabledAndBoundsAreClamped", Test_StageC_MandatoryAndBoundsClamping);
+            Run("StageC.ConfigurablePausedAndEngineOffPoliciesSupportSuspended", Test_StageC_PausedAndEngineOffSuspended);
+            Run("StageC.AutoRestrictionsRespectPoliciesWhileManualModeStaysIndependent", Test_StageC_AutoRestrictionsManualIndependent);
+            Run("StageC.SafetyPolicySettingsPersistAcrossReload", Test_StageC_SafetyPolicyPersistence);
+
+            // Virtual TCU 2.0 Stage D & E — Transmission Scheduling & DirectInput Backend
+            Run("StageD.CustomDriveAndSportScheduleThresholdsAreRespectedAndClamped", Test_StageD_ScheduleThresholdsAndClamping);
+            Run("StageD.ScheduleSettingsPersistAcrossReload", Test_StageD_SchedulePersistence);
+            Run("StageE.DirectInputAxesButtonsInversionAndDebounceWorkCorrectly", Test_StageE_DirectInputAxesButtonsAndDebounce);
+            Run("StageE.DirectInputInvalidProfileOrDisconnectFailsClosedSafely", Test_StageE_DirectInputFailClosed);
+            Run("StageE.DirectInputProfileSaveLoadRoundTripPreservesProtocolAndSlot", Test_StageE_DirectInputProfilePersistence);
+
             Console.WriteLine();
             Console.WriteLine(string.Format("SUMMARY: {0} PASSED, {1} FAILED (Total {2})", _passed, _failed, _passed + _failed));
             foreach (string f in _failures)
@@ -587,27 +609,31 @@ namespace VirtualTCU.Tests
 
             ShiftRequest up = new ShiftRequest { Direction = ShiftDirection.Up, FromGear = 1, TargetGear = 2, Reason = "Up test", RequestedAtMs = 1000 };
             ShiftOutcome oUp = backend.ExecuteShift(up, MakeReadyTelemetry(1, 1500f, 5f, 1000), MakeInput(0.3f, 0f, 0f, false, false), DrivingMode.M, TcuState.ManualMode);
-            Assert(oUp == ShiftOutcome.Verified && mock.Events.Count == 2 && mock.Events[0] == "0x2A:STD:DOWN" && mock.Events[1] == "0x2A:STD:UP",
+            Assert(oUp == ShiftOutcome.Dispatched && mock.Events.Count == 2 && mock.Events[0] == "0x2A:STD:DOWN" && mock.Events[1] == "0x2A:STD:UP",
                 "Upshift must dispatch Left Shift 0x2A DOWN then guaranteed UP");
 
             ShiftRequest down = new ShiftRequest { Direction = ShiftDirection.Down, FromGear = 2, TargetGear = 1, Reason = "Down test", RequestedAtMs = 1500 };
             ShiftOutcome oDown = backend.ExecuteShift(down, MakeReadyTelemetry(2, 1100f, 5f, 1500), MakeInput(0.1f, 0f, 0f, false, false), DrivingMode.M, TcuState.ManualMode);
-            Assert(oDown == ShiftOutcome.Verified && mock.Events.Count == 4 && mock.Events[2] == "0x1D:STD:DOWN" && mock.Events[3] == "0x1D:STD:UP",
+            Assert(oDown == ShiftOutcome.Dispatched && mock.Events.Count == 4 && mock.Events[2] == "0x1D:STD:DOWN" && mock.Events[3] == "0x1D:STD:UP",
                 "Downshift must dispatch Left Ctrl 0x1D DOWN then guaranteed UP");
         }
 
         private static void Test_LiveConfigSingleTimeoutDisarm()
         {
             TcuConfig cfg = TcuConfig.CreateLiveDefault();
-            Assert(!cfg.DryRunMode && cfg.InitialMode == DrivingMode.M && cfg.MaxConsecutiveMissedShifts == 1, "Live config defaults mismatch");
+            Assert(!cfg.DryRunMode && cfg.InitialMode == DrivingMode.M && cfg.MaxConsecutiveMissedShifts == 3 && cfg.ShiftVerifyTimeoutMs == 1100,
+                "Live config defaults mismatch");
+            cfg.MaxConsecutiveMissedShifts = 1;
             TcuStateMachine tcu = new TcuStateMachine(cfg);
             Assert(!tcu.IsArmed && tcu.Mode == DrivingMode.M, "Live controller must start DISARMED in M mode");
 
             tcu.Arm();
-            // Request manual upshift, then simulate 800ms timeout without gear change -> must immediately disarm
-            tcu.Tick(MakeReadyTelemetry(1, 1500f, 5f, 1000), MakeInput(0.3f, 0f, 0f, false, true, rbEdge: true), true, 1000);
-            TcuTickResult rTimeout = tcu.Tick(MakeReadyTelemetry(1, 1500f, 5f, 1800), MakeInput(0.3f, 0f, 0f, false, false), true, 1800);
-            Assert(!rTimeout.IsArmed && rTimeout.DisarmedThisTick && rTimeout.State == TcuState.Faulted, "Single timeout in live mode must stop and disarm");
+            // Request manual upshift, mark dispatched, then simulate 1200ms timeout without gear change -> must disarm and fault
+            TcuTickResult rCmd = tcu.Tick(MakeReadyTelemetry(1, 1500f, 5f, 1000), MakeInput(0.3f, 0f, 0f, false, true, rbEdge: true), true, 1000);
+            Assert(rCmd.ShiftCommand != null, "Expected shift command");
+            tcu.OnShiftDispatchOutcome(ShiftOutcome.Dispatched, 1040);
+            TcuTickResult rTimeout = tcu.Tick(MakeReadyTelemetry(1, 1500f, 5f, 2200), MakeInput(0.3f, 0f, 0f, false, false), true, 2200);
+            Assert(!rTimeout.IsArmed && rTimeout.DisarmedThisTick && rTimeout.State == TcuState.Faulted, "Timeout exceeding threshold must stop and fault");
         }
 
         private static void Test_CoalescedUiGate()
@@ -842,6 +868,377 @@ namespace VirtualTCU.Tests
                 Assert(loaded.LeftPaddle == InputButtonSource.X, "LeftPaddle mismatch");
                 Assert(loaded.RightPaddle == InputButtonSource.B, "RightPaddle mismatch");
                 Assert(loaded.OptionalModeButton == InputButtonSource.Y, "OptionalModeButton mismatch");
+            }
+            finally
+            {
+                if (File.Exists(tmpPath)) File.Delete(tmpPath);
+            }
+        }
+
+        private static void Test_StageA_BlockedShiftNotCountedAsMissed()
+        {
+            TcuConfig cfg = TcuConfig.CreateLiveDefault();
+            cfg.MaxConsecutiveMissedShifts = 1;
+            TcuStateMachine tcu = new TcuStateMachine(cfg);
+            tcu.Arm();
+
+            TcuTickResult r1 = tcu.Tick(MakeReadyTelemetry(0, 550f, 0f, 1000), MakeInput(0f, 0f, 0f, false, true, rbEdge: true), true, 1000);
+            Assert(r1.ShiftCommand != null, "Expected paddle command");
+            tcu.OnShiftDispatchOutcome(ShiftOutcome.BlockedByInterlock, 1005);
+
+            // Even 2000ms later with no gear change, a blocked shift must NEVER count as missed or fault
+            TcuTickResult r2 = tcu.Tick(MakeReadyTelemetry(0, 550f, 0f, 3000), MakeInput(0f, 0f, 0f, false, false), true, 3000);
+            Assert(r2.IsArmed && r2.State != TcuState.Faulted && r2.ConsecutiveMissedShifts == 0,
+                "Blocked shift must never increment missed-shift counter or trip Faulted");
+        }
+
+        private static void Test_StageA_DisarmedNeverFaults()
+        {
+            TcuConfig cfg = TcuConfig.CreateLiveDefault();
+            TcuStateMachine tcu = new TcuStateMachine(cfg);
+            Assert(!tcu.IsArmed, "Must start disarmed");
+
+            for (long t = 1000; t <= 5000; t += 500)
+            {
+                TcuTickResult r = tcu.Tick(MakeReadyTelemetry(0, 500f, 0f, t), MakeInput(0f, 0f, 0f, false, true, rbEdge: true), true, t);
+                Assert(!r.IsArmed && r.State == TcuState.DisarmedTelemetryOnly && r.ConsecutiveMissedShifts == 0,
+                    "Disarmed state must never fault or increment missed shifts");
+            }
+        }
+
+        private static void Test_StageA_DelayedAndDisplayedGearConfirmation()
+        {
+            TcuConfig cfg = TcuConfig.CreateLiveDefault();
+            cfg.MaxConsecutiveMissedShifts = 3;
+            cfg.ShiftVerifyTimeoutMs = 1100;
+            TcuStateMachine tcu = new TcuStateMachine(cfg);
+            tcu.Arm();
+
+            // 1. One genuine missed shift -> counter becomes 1, stays armed
+            tcu.Tick(MakeReadyTelemetry(0, 550f, 0f, 1000), MakeInput(0f, 0f, 0f, false, true, rbEdge: true), true, 1000);
+            tcu.OnShiftDispatchOutcome(ShiftOutcome.Dispatched, 1040);
+            TcuTickResult rMiss = tcu.Tick(MakeReadyTelemetry(0, 550f, 0f, 2200), MakeInput(0f, 0f, 0f, false, false), true, 2200);
+            Assert(rMiss.IsArmed && rMiss.ConsecutiveMissedShifts == 1, "First miss should set counter=1 and stay armed");
+
+            // 2. Second shift confirmed at 900ms via DisplayedGear=1 (while EngineGear still engaging at 0) -> resets counter to 0!
+            tcu.Tick(MakeReadyTelemetry(0, 550f, 0f, 2600), MakeInput(0f, 0f, 0f, false, true, rbEdge: true), true, 2600);
+            tcu.OnShiftDispatchOutcome(ShiftOutcome.Dispatched, 2640);
+            TelemetrySnapshot telDisp = MakeReadyTelemetry(0, 550f, 0f, 3500);
+            telDisp.DisplayedGear = 1;
+            TcuTickResult rOk = tcu.Tick(telDisp, MakeInput(0f, 0f, 0f, false, false), true, 3500);
+            Assert(rOk.IsArmed && rOk.ConsecutiveMissedShifts == 0 && rOk.LastOutcome == ShiftOutcome.Verified,
+                "Delayed DisplayedGear confirmation must verify shift and reset consecutive missed-shift counter to 0");
+        }
+
+        private static void Test_StageA_FaultedStatePersistsUntilReset()
+        {
+            TcuConfig cfg = TcuConfig.CreateLiveDefault();
+            cfg.MaxConsecutiveMissedShifts = 1;
+            TcuStateMachine tcu = new TcuStateMachine(cfg);
+            tcu.Arm();
+
+            tcu.Tick(MakeReadyTelemetry(1, 1500f, 5f, 1000), MakeInput(0.3f, 0f, 0f, false, true, rbEdge: true), true, 1000);
+            tcu.OnShiftDispatchOutcome(ShiftOutcome.Dispatched, 1040);
+            TcuTickResult rFault = tcu.Tick(MakeReadyTelemetry(1, 1500f, 5f, 2300), MakeInput(0.3f, 0f, 0f, false, false), true, 2300);
+            Assert(rFault.State == TcuState.Faulted && !rFault.IsArmed, "Must enter Faulted");
+
+            // Subsequent ticks must preserve Faulted (not overwrite with DisarmedTelemetryOnly)
+            TcuTickResult rNext = tcu.Tick(MakeReadyTelemetry(1, 1500f, 5f, 2500), MakeInput(0.3f, 0f, 0f, false, false), true, 2500);
+            Assert(rNext.State == TcuState.Faulted && !rNext.IsArmed, "Faulted state must persist across ticks until ResetFault or Arm");
+
+            tcu.ResetFault();
+            TcuTickResult rCleared = tcu.Tick(MakeReadyTelemetry(1, 1500f, 5f, 2700), MakeInput(0.3f, 0f, 0f, false, false), true, 2700);
+            Assert(rCleared.State == TcuState.DisarmedTelemetryOnly && rCleared.ConsecutiveMissedShifts == 0, "ResetFault must return to DisarmedTelemetryOnly");
+        }
+
+        private static void Test_StageA_ExecutionErrorDisarmsCleanly()
+        {
+            TcuConfig cfg = TcuConfig.CreateLiveDefault();
+            TcuStateMachine tcu = new TcuStateMachine(cfg);
+            tcu.Arm();
+
+            tcu.Tick(MakeReadyTelemetry(1, 1500f, 5f, 1000), MakeInput(0.3f, 0f, 0f, false, true, rbEdge: true), true, 1000);
+            tcu.OnShiftDispatchOutcome(ShiftOutcome.ExecutionError, 1010);
+            TcuTickResult r = tcu.Tick(MakeReadyTelemetry(1, 1500f, 5f, 1200), MakeInput(0.3f, 0f, 0f, false, false), true, 1200);
+            Assert(!r.IsArmed && r.ConsecutiveMissedShifts == 0 && r.LastDisarmReason.IndexOf("execution", StringComparison.OrdinalIgnoreCase) >= 0,
+                "ExecutionError must disarm cleanly without incrementing missed shifts");
+        }
+
+        private static void Test_StageB_TelemetryHealthStates()
+        {
+            TelemetrySnapshot disconn = new TelemetrySnapshot { IsConnected = false };
+            Assert(disconn.EvaluateHealth(1000, 400) == TelemetryHealthStatus.Disconnected, "Expected Disconnected");
+
+            TelemetrySnapshot unavail = new TelemetrySnapshot { IsConnected = true, RpmLimit = 0f, ForwardGearCount = 0 };
+            Assert(unavail.EvaluateHealth(1000, 400) == TelemetryHealthStatus.Unavailable, "Expected Unavailable");
+
+            TelemetrySnapshot paused = MakeReadyTelemetry(0, 550f, 0f, 1000);
+            paused.GamePaused = true;
+            paused.LastFreshChangeTimestampMs = 100; // Even if old, paused must be distinguished as Paused
+            Assert(paused.EvaluateHealth(2000, 400) == TelemetryHealthStatus.Paused, "Expected Paused");
+
+            TelemetrySnapshot stale = MakeReadyTelemetry(3, 1500f, 15f, 1000);
+            stale.LastFreshChangeTimestampMs = 100;
+            Assert(stale.EvaluateHealth(1000, 400) == TelemetryHealthStatus.Stale, "Expected Stale");
+
+            TelemetrySnapshot ok = MakeReadyTelemetry(3, 1500f, 15f, 1000);
+            Assert(ok.EvaluateHealth(1000, 400) == TelemetryHealthStatus.Connected, "Expected Connected");
+        }
+
+        private static void Test_StageB_FocusLostSuspendedNoQueuedShift()
+        {
+            TcuConfig cfg = TcuConfig.CreateLiveDefault();
+            cfg.SafetyPolicy.FocusLostAction = SafetyPolicyAction.Suspended;
+            TcuStateMachine tcu = new TcuStateMachine(cfg);
+            tcu.Arm();
+
+            // Lose foreground while pressing RB -> must suspend and emit NO shift
+            TcuTickResult rLost = tcu.Tick(MakeReadyTelemetry(2, 1600f, 10f, 1000), MakeInput(0.3f, 0f, 0f, false, true, rbEdge: true), isTargetForeground: false, nowMs: 1000);
+            Assert(rLost.IsArmed && rLost.State == TcuState.Suspended && rLost.ShiftCommand == null,
+                "FocusLost=Suspended must enter Suspended and emit zero shift commands");
+
+            // Focus returns without pressing RB -> must NOT emit any queued shift
+            TcuTickResult rReturn = tcu.Tick(MakeReadyTelemetry(2, 1600f, 10f, 1200), MakeInput(0.3f, 0f, 0f, false, false), isTargetForeground: true, nowMs: 1200);
+            Assert(rReturn.IsArmed && rReturn.State == TcuState.ManualMode && rReturn.ShiftCommand == null,
+                "Returning focus must revalidate and NEVER send a queued shift");
+        }
+
+        private static void Test_StageC_MandatoryAndBoundsClamping()
+        {
+            SafetyPolicySettings bad = new SafetyPolicySettings
+            {
+                FocusLostAction = SafetyPolicyAction.Warning, // Illegal! Must clamp to Disarmed
+                MissedShiftFaultThreshold = 999,
+                ShiftConfirmTimeoutMs = 50,
+                TelemetryStaleTimeoutMs = 99999,
+                MinAutoShiftSpeedKmh = -20f,
+                AutoGearCooldownMs = 10
+            };
+            SafetyPolicySettings clamped = bad.CloneAndClamp();
+            Assert(clamped.MandatoryForegroundProtection && clamped.MandatoryTelemetryIntegrity && clamped.MandatoryInputDeviceIntegrity,
+                "Mandatory protections must always remain true");
+            Assert(clamped.FocusLostAction == SafetyPolicyAction.Disarmed, "FocusLost=Warning must be rejected and clamped to Disarmed");
+            Assert(clamped.MissedShiftFaultThreshold == 10, "MissedShiftFaultThreshold must clamp to <=10");
+            Assert(clamped.ShiftConfirmTimeoutMs == 400, "ShiftConfirmTimeoutMs must clamp to >=400");
+            Assert(clamped.TelemetryStaleTimeoutMs == 1500, "TelemetryStaleTimeoutMs must clamp to <=1500");
+            Assert(clamped.MinAutoShiftSpeedKmh == 0f, "MinAutoShiftSpeedKmh must clamp to >=0");
+            Assert(clamped.AutoGearCooldownMs == 150, "AutoGearCooldownMs must clamp to >=150");
+        }
+
+        private static void Test_StageC_PausedAndEngineOffSuspended()
+        {
+            TcuConfig cfg = TcuConfig.CreateSafeDefault();
+            cfg.SafetyPolicy.GamePausedAction = SafetyPolicyAction.Suspended;
+            cfg.SafetyPolicy.EngineOffAction = SafetyPolicyAction.Suspended;
+            TcuStateMachine tcu = new TcuStateMachine(cfg);
+            tcu.Arm();
+
+            TelemetrySnapshot paused = MakeReadyTelemetry(3, 1800f, 15f, 1000);
+            paused.GamePaused = true;
+            TcuTickResult rPaused = tcu.Tick(paused, MakeInput(0.8f, 0f, 0f, false, false), true, 1000);
+            Assert(rPaused.IsArmed && rPaused.State == TcuState.Suspended && rPaused.ShiftCommand == null,
+                "GamePaused=Suspended must stay armed in Suspended with no shift");
+
+            TelemetrySnapshot engOff = MakeReadyTelemetry(3, 0f, 10f, 1200);
+            engOff.EngineEnabled = false;
+            TcuTickResult rOff = tcu.Tick(engOff, MakeInput(0.8f, 0f, 0f, false, false), true, 1200);
+            Assert(rOff.IsArmed && rOff.State == TcuState.Suspended && rOff.ShiftCommand == null,
+                "EngineOff=Suspended must stay armed in Suspended with no shift");
+        }
+
+        private static void Test_StageC_AutoRestrictionsManualIndependent()
+        {
+            TcuConfig cfg = TcuConfig.CreateSafeDefault();
+            cfg.SafetyPolicy.AllowAutoUpshift = false;
+            cfg.SafetyPolicy.AllowAutoDownshift = false;
+            TcuStateMachine tcu = new TcuStateMachine(cfg);
+            tcu.SetMode(DrivingMode.D);
+            tcu.Arm();
+
+            // In D mode with auto upshift disabled, high RPM must NOT auto-upshift (below redline guard)
+            TcuTickResult rAuto = tcu.Tick(MakeReadyTelemetry(2, 1950f, 12f, 1000), MakeInput(0.8f, 0f, 0f, false, false), true, 1000);
+            Assert(rAuto.ShiftCommand == null, "AllowAutoUpshift=false must suppress D mode automatic upshift");
+
+            // Switch to Manual M mode -> paddle upshift MUST still work independently of auto restrictions
+            tcu.SetMode(DrivingMode.M);
+            TcuTickResult rMan = tcu.Tick(MakeReadyTelemetry(2, 1950f, 12f, 1500), MakeInput(0.5f, 0f, 0f, false, true, rbEdge: true), true, 1500);
+            Assert(rMan.ShiftCommand != null && rMan.ShiftCommand.Direction == ShiftDirection.Up,
+                "Manual M mode must remain independent of automatic scheduling restrictions");
+        }
+
+        private static void Test_StageC_SafetyPolicyPersistence()
+        {
+            string tmpPath = Path.Combine(Path.GetTempPath(), "VirtualTCU_Policy_" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                SafetyPolicySettings sp = SafetyPolicySettings.CreateDefault();
+                sp.GamePausedAction = SafetyPolicyAction.Suspended;
+                sp.EngineOffAction = SafetyPolicyAction.Warning;
+                sp.FocusLostAction = SafetyPolicyAction.Suspended;
+                sp.MissedShiftFaultThreshold = 5;
+                sp.ShiftConfirmTimeoutMs = 1350;
+                sp.TelemetryStaleTimeoutMs = 650;
+                sp.AllowAutoUpshift = false;
+                sp.MinAutoShiftSpeedKmh = 12.5f;
+                sp.AutoGearCooldownMs = 600;
+
+                VirtualTCU.App.AppSettingsStore.Save(tmpPath, new VirtualTCU.App.AppUserSettings
+                {
+                    SchemaVersion = 2,
+                    EnableInGameHud = true,
+                    ActiveWheelProfilePath = "C:\\test\\wheel.json",
+                    SafetyPolicy = sp
+                });
+
+                VirtualTCU.App.AppUserSettings loaded = VirtualTCU.App.AppSettingsStore.Load(tmpPath);
+                Assert(loaded.EnableInGameHud, "EnableInGameHud mismatch");
+                Assert(loaded.SafetyPolicy.GamePausedAction == SafetyPolicyAction.Suspended, "GamePausedAction mismatch");
+                Assert(loaded.SafetyPolicy.EngineOffAction == SafetyPolicyAction.Warning, "EngineOffAction mismatch");
+                Assert(loaded.SafetyPolicy.FocusLostAction == SafetyPolicyAction.Suspended, "FocusLostAction mismatch");
+                Assert(loaded.SafetyPolicy.MissedShiftFaultThreshold == 5, "MissedShiftFaultThreshold mismatch");
+                Assert(loaded.SafetyPolicy.ShiftConfirmTimeoutMs == 1350, "ShiftConfirmTimeoutMs mismatch");
+                Assert(loaded.SafetyPolicy.TelemetryStaleTimeoutMs == 650, "TelemetryStaleTimeoutMs mismatch");
+                Assert(!loaded.SafetyPolicy.AllowAutoUpshift, "AllowAutoUpshift mismatch");
+                Assert(Math.Abs(loaded.SafetyPolicy.MinAutoShiftSpeedKmh - 12.5f) < 0.05f, "MinAutoShiftSpeedKmh mismatch");
+                Assert(loaded.SafetyPolicy.AutoGearCooldownMs == 600, "AutoGearCooldownMs mismatch");
+            }
+            finally
+            {
+                if (File.Exists(tmpPath)) File.Delete(tmpPath);
+            }
+        }
+
+        private static void Test_StageD_ScheduleThresholdsAndClamping()
+        {
+            TransmissionScheduleSettings custom = TransmissionScheduleSettings.CreateDefault();
+            custom.DriveUpshiftLightNorm = 0.70f;
+            custom.DriveUpshiftHeavyNorm = 0.90f;
+            custom.DriveDownshiftCoastNorm = 0.25f;
+            custom.DriveDownshiftHysteresisNorm = 0.05f;
+            custom.DriveCooldownMs = 600;
+
+            TcuConfig cfg = TcuConfig.CreateSafeDefault();
+            TcuStateMachine tcu = new TcuStateMachine(cfg);
+            tcu.ApplyScheduleSettings(custom);
+            tcu.SetMode(DrivingMode.D);
+            tcu.Arm();
+
+            // At light throttle and norm ~0.58 (1500 RPM on 550..2200), default 0.46 would upshift,
+            // but custom DriveUpshiftLightNorm=0.70 must hold gear!
+            TcuTickResult rHold = tcu.Tick(MakeReadyTelemetry(2, 1500f, 12f, 1000), MakeInput(0.15f, 0f, 0f, false, false), true, 1000);
+            Assert(rHold.ShiftCommand == null, "Custom DriveUpshiftLightNorm=0.70 must hold gear at norm 0.58");
+
+            // At norm ~0.76 (1800 RPM), must upshift!
+            TcuTickResult rUp = tcu.Tick(MakeReadyTelemetry(2, 1800f, 15f, 1200), MakeInput(0.15f, 0f, 0f, false, false), true, 1200);
+            Assert(rUp.ShiftCommand != null && rUp.ShiftCommand.Direction == ShiftDirection.Up,
+                "Custom DriveUpshiftLightNorm=0.70 must upshift at norm 0.76");
+        }
+
+        private static void Test_StageD_SchedulePersistence()
+        {
+            string tmpPath = Path.Combine(Path.GetTempPath(), "VirtualTCU_Sched_" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                TransmissionScheduleSettings sc = TransmissionScheduleSettings.CreateDefault();
+                sc.DriveUpshiftLightNorm = 0.52f;
+                sc.DriveUpshiftHeavyNorm = 0.84f;
+                sc.DriveDownshiftHysteresisNorm = 0.04f;
+                sc.DriveCooldownMs = 550;
+                sc.SportUpshiftLightNorm = 0.68f;
+                sc.SportCooldownMs = 280;
+
+                VirtualTCU.App.AppSettingsStore.Save(tmpPath, new VirtualTCU.App.AppUserSettings
+                {
+                    SchemaVersion = 2,
+                    ScheduleSettings = sc
+                });
+                VirtualTCU.App.AppUserSettings loaded = VirtualTCU.App.AppSettingsStore.Load(tmpPath);
+                Assert(Math.Abs(loaded.ScheduleSettings.DriveUpshiftLightNorm - 0.52f) < 0.01f, "DriveUpshiftLightNorm mismatch");
+                Assert(Math.Abs(loaded.ScheduleSettings.DriveUpshiftHeavyNorm - 0.84f) < 0.01f, "DriveUpshiftHeavyNorm mismatch");
+                Assert(Math.Abs(loaded.ScheduleSettings.DriveDownshiftHysteresisNorm - 0.04f) < 0.01f, "DriveDownshiftHysteresisNorm mismatch");
+                Assert(loaded.ScheduleSettings.DriveCooldownMs == 550, "DriveCooldownMs mismatch");
+                Assert(Math.Abs(loaded.ScheduleSettings.SportUpshiftLightNorm - 0.68f) < 0.01f, "SportUpshiftLightNorm mismatch");
+                Assert(loaded.ScheduleSettings.SportCooldownMs == 280, "SportCooldownMs mismatch");
+            }
+            finally
+            {
+                if (File.Exists(tmpPath)) File.Delete(tmpPath);
+            }
+        }
+
+        private static void Test_StageE_DirectInputAxesButtonsAndDebounce()
+        {
+            TcuConfig cfg = TcuConfig.CreateSafeDefault();
+            WheelProfile diProf = DirectInputWheelReader.CreateGenericDirectInputDefault(0);
+            diProf.Accelerator.Source = InputAxisSource.DiAxisY;
+            diProf.Brake.Source = InputAxisSource.DiAxisZ;
+            diProf.Brake.Inverted = true;
+            diProf.LeftPaddle = InputButtonSource.DiButton5;
+            diProf.RightPaddle = InputButtonSource.DiButton6;
+
+            DirectInputWheelReader reader = new DirectInputWheelReader(cfg, diProf);
+            Assert(reader.IsActiveProfileValid && reader.Protocol == "DirectInput", "DirectInput profile must validate");
+
+            // Full gas (65535), released inverted brake (65535 -> 0.0), RightPaddle (DiButton6 = bit 5) pressed
+            RawControllerState raw = new RawControllerState
+            {
+                IsConnected = true,
+                Protocol = "DirectInput",
+                SlotIndex = 0,
+                DiAxisY = 65535,
+                DiAxisZ = 65535,
+                DiButtonsMask = (1u << 5)
+            };
+            InputSnapshot s1 = reader.ProcessDirectInputState(raw, diProf, 100);
+            Assert(s1.IsConnected && s1.ThrottleNormalized > 0.4f && s1.BrakeNormalized == 0f, "DirectInput axis + inverted brake mapping failed");
+            Assert(!s1.RightPaddlePressedEdge, "Debounce must wait 20ms before rising edge");
+
+            InputSnapshot s2 = reader.ProcessDirectInputState(raw, diProf, 125);
+            Assert(s2.RightPaddlePressedEdge && s2.RightPaddleHeld, "DirectInput DiButton6 must produce single rising edge after debounce");
+
+            InputSnapshot s3 = reader.ProcessDirectInputState(raw, diProf, 150);
+            Assert(!s3.RightPaddlePressedEdge && s3.RightPaddleHeld, "Held DirectInput button must not re-fire rising edge");
+        }
+
+        private static void Test_StageE_DirectInputFailClosed()
+        {
+            TcuConfig cfg = TcuConfig.CreateSafeDefault();
+            DirectInputWheelReader reader = new DirectInputWheelReader(cfg);
+
+            // Disconnected raw state -> fail closed
+            InputSnapshot disconn = reader.ProcessDirectInputState(new RawControllerState { IsConnected = false }, reader.GetActiveProfileCopy(), 100);
+            Assert(!disconn.IsConnected, "Disconnected DirectInput device must fail closed");
+
+            // Invalid profile (duplicate paddles) -> rejected and fails closed
+            WheelProfile bad = DirectInputWheelReader.CreateGenericDirectInputDefault(0);
+            bad.RightPaddle = bad.LeftPaddle;
+            Assert(!reader.ApplyProfile(bad).IsValid, "Duplicate DirectInput paddles must fail validation");
+            InputSnapshot inv = reader.ProcessDirectInputState(new RawControllerState { IsConnected = true, DiAxisY = 65535 }, bad, 200);
+            Assert(!inv.IsConnected, "Invalid DirectInput profile must invalidate snapshot");
+        }
+
+        private static void Test_StageE_DirectInputProfilePersistence()
+        {
+            string tmpPath = Path.Combine(Path.GetTempPath(), "VirtualTCU_DIProf_" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                WheelProfile p = DirectInputWheelReader.CreateGenericDirectInputDefault(2);
+                p.ProfileName = "OpenFFBoard Custom Wheel";
+                p.UsbVid = "0x1209";
+                p.UsbPid = "0xFFB0";
+                p.Accelerator.Source = InputAxisSource.DiAxisY;
+                p.Brake.Source = InputAxisSource.DiAxisZ;
+                p.LeftPaddle = InputButtonSource.DiButton1;
+                p.RightPaddle = InputButtonSource.DiButton2;
+                p.OptionalModeButton = InputButtonSource.DiButton8;
+
+                WheelProfileStore.Save(tmpPath, p);
+                WheelProfile loaded;
+                Assert(WheelProfileStore.TryLoad(tmpPath, out loaded), "DirectInput profile TryLoad failed");
+                Assert(WheelProfileValidator.Validate(loaded).IsValid, "Loaded DirectInput profile must validate");
+                Assert(loaded.Protocol == "DirectInput" && loaded.SlotIndex == 2, "Protocol/Slot mismatch");
+                Assert(loaded.Accelerator.Source == InputAxisSource.DiAxisY && loaded.Brake.Source == InputAxisSource.DiAxisZ, "DI axes mismatch");
+                Assert(loaded.LeftPaddle == InputButtonSource.DiButton1 && loaded.RightPaddle == InputButtonSource.DiButton2 && loaded.OptionalModeButton == InputButtonSource.DiButton8, "DI buttons mismatch");
             }
             finally
             {

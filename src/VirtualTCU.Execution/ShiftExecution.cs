@@ -263,9 +263,9 @@ namespace VirtualTCU.Execution
 
             _lastCommandTickMs = nowMs;
             LiveInputsDispatchedCount++;
-            Log(request, tel, input, mode, state, ShiftOutcome.Verified,
+            Log(request, tel, input, mode, state, ShiftOutcome.Dispatched,
                 string.Format("LIVE PULSE (scan=0x{0:X2}): {1}", scan, request.Reason));
-            return ShiftOutcome.Verified;
+            return ShiftOutcome.Dispatched;
         }
 
         private void Log(ShiftRequest req, TelemetrySnapshot tel, InputSnapshot input, DrivingMode mode, TcuState state, ShiftOutcome outcome, string reason)

@@ -64,8 +64,10 @@ namespace VirtualTCU.Telemetry
                     _lastRawJson = body;
                     _lastFreshChangeMs = nowMs;
                 }
-                else if (_lastFreshChangeMs == 0)
+                else if (_lastFreshChangeMs == 0 || snap.GamePaused)
                 {
+                    // When ETS2 is explicitly paused (e.g. in menu/background), keep freshness anchored
+                    // so HTTP-connected paused telemetry is reported as Paused rather than falsely Stale.
                     _lastFreshChangeMs = nowMs;
                 }
 

@@ -50,12 +50,19 @@ namespace VirtualTCU.Core
         public ShiftOutcome LastOutcome { get; private set; }
         public string LastEventMessage { get; private set; }
         public string LastDisarmReason { get; private set; }
+        private string _activeWarningMessage;
+        private string _suspendedReason;
 
         public TcuStateMachine(TcuConfig config)
         {
             if (config == null) throw new ArgumentNullException("config");
             _config = config;
+            if (_config.SafetyPolicy == null)
+                _config.SafetyPolicy = SafetyPolicySettings.CreateDefault();
+            if (_config.ScheduleSettings == null)
+                _config.ScheduleSettings = TransmissionScheduleSettings.CreateDefault();
             _profile = VehicleProfile.CreateForVehicle(2200f, 6, "Generic");
+            ApplyScheduleToActiveProfile();
             EstimatedIdleRpm = _profile.DefaultIdleRpm;
             Mode = _config.InitialMode;
             IsArmed = false; // SAFETY INVARIANT: always starts DISARMED (telemetry-only)
@@ -63,6 +70,52 @@ namespace VirtualTCU.Core
             LastOutcome = ShiftOutcome.None;
             LastEventMessage = "Startup: Telemetry-Only (Disarmed)";
             LastDisarmReason = "Startup default (Disarmed)";
+        }
+
+        public SafetyPolicySettings GetSafetyPolicyCopy()
+        {
+            return (_config.SafetyPolicy ?? SafetyPolicySettings.CreateDefault()).CloneAndClamp();
+        }
+
+        public void ApplySafetyPolicy(SafetyPolicySettings policy)
+        {
+            SafetyPolicySettings safe = (policy ?? SafetyPolicySettings.CreateDefault()).CloneAndClamp();
+            _config.SafetyPolicy = safe;
+            _config.TelemetryStaleTimeoutMs = safe.TelemetryStaleTimeoutMs;
+            _config.ShiftVerifyTimeoutMs = safe.ShiftConfirmTimeoutMs;
+            _config.MaxConsecutiveMissedShifts = safe.MissedShiftFaultThreshold;
+            LastEventMessage = "Safety policy updated";
+        }
+
+        public TransmissionScheduleSettings GetScheduleSettingsCopy()
+        {
+            return (_config.ScheduleSettings ?? TransmissionScheduleSettings.CreateDefault()).CloneAndClamp();
+        }
+
+        public void ApplyScheduleSettings(TransmissionScheduleSettings settings)
+        {
+            TransmissionScheduleSettings safe = (settings ?? TransmissionScheduleSettings.CreateDefault()).CloneAndClamp();
+            _config.ScheduleSettings = safe;
+            ApplyScheduleToActiveProfile();
+            LastEventMessage = "Transmission schedule updated";
+        }
+
+        private void ApplyScheduleToActiveProfile()
+        {
+            TransmissionScheduleSettings s = (_config.ScheduleSettings ?? TransmissionScheduleSettings.CreateDefault()).CloneAndClamp();
+            _profile.DriveMode.UpshiftLightThrottleNorm = s.DriveUpshiftLightNorm;
+            _profile.DriveMode.UpshiftMediumThrottleNorm = (s.DriveUpshiftLightNorm + s.DriveUpshiftHeavyNorm) * 0.5f;
+            _profile.DriveMode.UpshiftHeavyThrottleNorm = s.DriveUpshiftHeavyNorm;
+            _profile.DriveMode.DownshiftCoastNorm = Math.Max(0.05f, s.DriveDownshiftCoastNorm - s.DriveDownshiftHysteresisNorm);
+            _profile.DriveMode.DownshiftBrakingNorm = Math.Max(0.08f, s.DriveDownshiftBrakingNorm - s.DriveDownshiftHysteresisNorm);
+            _profile.DriveMode.MinShiftCooldownMs = s.DriveCooldownMs;
+
+            _profile.SportMode.UpshiftLightThrottleNorm = s.SportUpshiftLightNorm;
+            _profile.SportMode.UpshiftMediumThrottleNorm = (s.SportUpshiftLightNorm + s.SportUpshiftHeavyNorm) * 0.5f;
+            _profile.SportMode.UpshiftHeavyThrottleNorm = s.SportUpshiftHeavyNorm;
+            _profile.SportMode.DownshiftCoastNorm = Math.Max(0.08f, s.SportDownshiftCoastNorm - s.SportDownshiftHysteresisNorm);
+            _profile.SportMode.DownshiftBrakingNorm = Math.Max(0.10f, s.SportDownshiftBrakingNorm - s.SportDownshiftHysteresisNorm);
+            _profile.SportMode.MinShiftCooldownMs = s.SportCooldownMs;
         }
 
         public void SetMode(DrivingMode mode)
@@ -99,7 +152,42 @@ namespace VirtualTCU.Core
             _inFlightRequest = null;
             if (State == TcuState.Faulted)
                 State = IsArmed ? TcuState.SafeStandby : TcuState.DisarmedTelemetryOnly;
+            LastDisarmReason = "Fault cleared (Disarmed)";
             LastEventMessage = "Fault reset";
+        }
+
+        /// <summary>
+        /// Reports the execution backend outcome for the most recently issued shift command.
+        /// Guarantees that shifts blocked before execution or failing OS dispatch are NEVER counted as missed shifts.
+        /// </summary>
+        public void OnShiftDispatchOutcome(ShiftOutcome outcome, long nowMs)
+        {
+            if (_inFlightRequest == null) return;
+
+            if (outcome == ShiftOutcome.Dispatched || outcome == ShiftOutcome.DryRunLogged)
+            {
+                _inFlightRequest.WasDispatched = true;
+                _inFlightRequest.DispatchedAtMs = nowMs;
+                LastOutcome = outcome;
+                return;
+            }
+
+            if (outcome == ShiftOutcome.BlockedByInterlock || outcome == ShiftOutcome.None)
+            {
+                _inFlightRequest = null;
+                LastOutcome = ShiftOutcome.BlockedByInterlock;
+                LastEventMessage = "Shift blocked before execution — not counted as missed";
+                if (IsArmed && State == TcuState.ShiftInFlight)
+                    State = TcuState.SafeStandby;
+                return;
+            }
+
+            if (outcome == ShiftOutcome.ExecutionError)
+            {
+                _inFlightRequest = null;
+                LastOutcome = ShiftOutcome.ExecutionError;
+                Disarm("Input execution integrity failure (SendInput failed)");
+            }
         }
 
         public bool TryGetLearnedGearFactor(int gear, out float k)
@@ -124,101 +212,168 @@ namespace VirtualTCU.Core
             if (armGestureConsumed)
             {
                 // Gesture active or consumed — never emit a shift command on this tick
-                if (!IsArmed) State = TcuState.DisarmedTelemetryOnly;
-                return BuildResult(null, IsArmed ? null : "Disarmed (Telemetry-Only)", nowMs, disarmedThisTick: false);
+                if (!IsArmed && State != TcuState.Faulted) State = TcuState.DisarmedTelemetryOnly;
+                return BuildResult(null, IsArmed ? null : (State == TcuState.Faulted ? LastDisarmReason : "Disarmed (Telemetry-Only)"), nowMs, disarmedThisTick: false);
             }
 
-            // 3. Disarmed (Telemetry-Only) check — single paddles while disarmed never arm or shift
+            // 3. Disarmed / Faulted check — single paddles while disarmed never arm or shift
+            _activeWarningMessage = null;
+            _suspendedReason = null;
             if (!IsArmed)
             {
-                State = TcuState.DisarmedTelemetryOnly;
-                return BuildResult(null, "Disarmed (Telemetry-Only)", nowMs, disarmedThisTick: false);
+                if (State != TcuState.Faulted)
+                    State = TcuState.DisarmedTelemetryOnly;
+                return BuildResult(null, State == TcuState.Faulted ? LastDisarmReason : "Disarmed (Telemetry-Only)", nowMs, disarmedThisTick: false);
             }
 
-            // 4. Genuine Safety Interlocks — fail-closed DISARM on actual safety violations
-            string interlock = EvaluateSafetyInterlocks(tel, input, isTargetForeground, nowMs);
-            if (interlock != null)
+            // 4. Mandatory Safety Interlocks — ALWAYS fail-closed DISARM (cannot be disabled)
+            string mandatoryInterlock = EvaluateMandatoryInterlocks(tel, input, nowMs);
+            if (mandatoryInterlock != null)
             {
-                Disarm(interlock);
-                return BuildResult(null, interlock, nowMs, disarmedThisTick: true);
+                Disarm(mandatoryInterlock);
+                return BuildResult(null, mandatoryInterlock, nowMs, disarmedThisTick: true);
+            }
+
+            // 4.1. Mandatory Foreground Ownership Guard — live input ALWAYS blocked when ETS2 is unfocused
+            SafetyPolicySettings policy = _config.SafetyPolicy ?? SafetyPolicySettings.CreateDefault();
+            if (!_config.DryRunMode && !isTargetForeground)
+            {
+                _inFlightRequest = null; // Never send queued/stale shifts after focus returns
+                if (policy.FocusLostAction == SafetyPolicyAction.Suspended)
+                {
+                    State = TcuState.Suspended;
+                    _suspendedReason = "ETS2 is not foreground window (live input suspended)";
+                    return BuildResult(null, _suspendedReason, nowMs, disarmedThisTick: false);
+                }
+                Disarm("ETS2 is not foreground window");
+                return BuildResult(null, "ETS2 is not foreground window", nowMs, disarmedThisTick: true);
+            }
+
+            // 4.2. Configurable Non-Critical Policies (Game Paused & Engine Off)
+            bool suspendAutoOnly = false;
+            if (tel.GamePaused)
+            {
+                if (policy.GamePausedAction == SafetyPolicyAction.Disarmed)
+                {
+                    Disarm("Game paused");
+                    return BuildResult(null, "Game paused", nowMs, disarmedThisTick: true);
+                }
+                if (policy.GamePausedAction == SafetyPolicyAction.Suspended)
+                {
+                    _inFlightRequest = null;
+                    State = TcuState.Suspended;
+                    _suspendedReason = "Game paused (controller suspended)";
+                    return BuildResult(null, _suspendedReason, nowMs, disarmedThisTick: false);
+                }
+                _activeWarningMessage = "Warning: Game paused (auto shifting paused)";
+                suspendAutoOnly = true;
+            }
+
+            if (!tel.EngineEnabled)
+            {
+                if (policy.EngineOffAction == SafetyPolicyAction.Disarmed)
+                {
+                    Disarm("Engine off");
+                    return BuildResult(null, "Engine off", nowMs, disarmedThisTick: true);
+                }
+                if (policy.EngineOffAction == SafetyPolicyAction.Suspended)
+                {
+                    _inFlightRequest = null;
+                    State = TcuState.Suspended;
+                    _suspendedReason = "Engine off (controller suspended)";
+                    return BuildResult(null, _suspendedReason, nowMs, disarmedThisTick: false);
+                }
+                _activeWarningMessage = "Warning: Engine off (auto shifting paused)";
+                suspendAutoOnly = true;
             }
 
             // 5. Check in-flight shift verification against live ETS2 telemetry
             if (_inFlightRequest != null)
             {
-                // If ETS2 unexpectedly reports N or R during a forward-to-forward shift, cancel stale forward request
-                // and enter NeutralHold / ReverseHold safely WITHOUT disarming.
-                if (_inFlightRequest.FromGear > 0 && _inFlightRequest.TargetGear > 0 && tel.EngineGear <= 0)
+                bool verified = (_inFlightRequest.Direction == ShiftDirection.Up && (tel.EngineGear > _inFlightRequest.FromGear || tel.DisplayedGear > _inFlightRequest.FromGear))
+                             || (_inFlightRequest.Direction == ShiftDirection.Down && (tel.EngineGear < _inFlightRequest.FromGear || tel.DisplayedGear < _inFlightRequest.FromGear));
+
+                // If ETS2 unexpectedly reports true Neutral/Reverse (both engine and displayed gear <= 0) during a forward-to-forward shift,
+                // cancel stale forward request and enter NeutralHold/ReverseHold safely WITHOUT disarming or counting a missed shift.
+                if (!verified && _inFlightRequest.FromGear > 0 && _inFlightRequest.TargetGear > 0 && tel.EngineGear <= 0 && tel.DisplayedGear <= 0)
                 {
                     _inFlightRequest = null;
                     LastEventMessage = "Unexpected " + FormatGear(tel.EngineGear) + " during forward shift — entered safe hold (armed)";
                 }
-            }
-
-            if (_inFlightRequest != null)
-            {
-                bool verified = (_inFlightRequest.Direction == ShiftDirection.Up && tel.EngineGear > _inFlightRequest.FromGear)
-                             || (_inFlightRequest.Direction == ShiftDirection.Down && tel.EngineGear < _inFlightRequest.FromGear);
-
-                if (verified)
+                else if (verified)
                 {
+                    int confirmedGear = (tel.EngineGear != _inFlightRequest.FromGear) ? tel.EngineGear : tel.DisplayedGear;
                     _lastShiftCompletedMs = nowMs;
                     _lastShiftDirection = _inFlightRequest.Direction;
                     _consecutiveMissedShifts = 0;
                     LastOutcome = ShiftOutcome.Verified;
                     LastEventMessage = string.Format("Verified {0}: {1} -> {2}",
-                        _inFlightRequest.Direction, FormatGear(_inFlightRequest.FromGear), FormatGear(tel.EngineGear));
+                        _inFlightRequest.Direction, FormatGear(_inFlightRequest.FromGear), FormatGear(confirmedGear));
                     _inFlightRequest = null;
-                }
-                else if (nowMs - _inFlightRequest.RequestedAtMs >= _config.ShiftVerifyTimeoutMs)
-                {
-                    if (_config.DryRunMode)
-                    {
-                        _lastShiftCompletedMs = nowMs;
-                        _lastShiftDirection = _inFlightRequest.Direction;
-                        LastOutcome = ShiftOutcome.DryRunLogged;
-                        LastEventMessage = string.Format("Dry-Run {0} {1} -> {2} (no live input sent)",
-                            _inFlightRequest.Direction, FormatGear(_inFlightRequest.FromGear), FormatGear(_inFlightRequest.TargetGear));
-                        _inFlightRequest = null;
-                    }
-                    else
-                    {
-                        _consecutiveMissedShifts++;
-                        _lastShiftCompletedMs = nowMs;
-                        LastOutcome = ShiftOutcome.MissedTimeout;
-                        LastEventMessage = string.Format("MISSED SHIFT ({0}/{1}): {2} from {3} timed out",
-                            _consecutiveMissedShifts, _config.MaxConsecutiveMissedShifts,
-                            _inFlightRequest.Direction, FormatGear(_inFlightRequest.FromGear));
-                        _inFlightRequest = null;
-
-                        if (_consecutiveMissedShifts >= _config.MaxConsecutiveMissedShifts)
-                        {
-                            State = TcuState.Faulted;
-                            IsArmed = false;
-                            LastDisarmReason = "Faulted: consecutive missed shifts exceeded limit";
-                            return BuildResult(null, LastDisarmReason, nowMs, disarmedThisTick: true);
-                        }
-                        return BuildResult(null, null, nowMs, disarmedThisTick: false);
-                    }
                 }
                 else
                 {
-                    State = TcuState.ShiftInFlight;
-                    return BuildResult(null, null, nowMs, disarmedThisTick: false);
+                    long clockStartMs = (_inFlightRequest.DispatchedAtMs > 0) ? _inFlightRequest.DispatchedAtMs : _inFlightRequest.RequestedAtMs;
+                    if (nowMs - clockStartMs >= _config.ShiftVerifyTimeoutMs)
+                    {
+                        if (_config.DryRunMode)
+                        {
+                            _lastShiftCompletedMs = nowMs;
+                            _lastShiftDirection = _inFlightRequest.Direction;
+                            LastOutcome = ShiftOutcome.DryRunLogged;
+                            LastEventMessage = string.Format("Dry-Run {0} {1} -> {2} (no live input sent)",
+                                _inFlightRequest.Direction, FormatGear(_inFlightRequest.FromGear), FormatGear(_inFlightRequest.TargetGear));
+                            _inFlightRequest = null;
+                        }
+                        else
+                        {
+                            _consecutiveMissedShifts++;
+                            _lastShiftCompletedMs = nowMs;
+                            LastOutcome = ShiftOutcome.MissedTimeout;
+                            LastEventMessage = string.Format("MISSED SHIFT ({0}/{1}): {2} from {3} timed out ({4} ms)",
+                                _consecutiveMissedShifts, _config.MaxConsecutiveMissedShifts,
+                                _inFlightRequest.Direction, FormatGear(_inFlightRequest.FromGear), nowMs - clockStartMs);
+                            _inFlightRequest = null;
+
+                            if (_consecutiveMissedShifts >= _config.MaxConsecutiveMissedShifts)
+                            {
+                                State = TcuState.Faulted;
+                                IsArmed = false;
+                                LastDisarmReason = "Faulted: consecutive missed shifts exceeded limit (" + _consecutiveMissedShifts + "/" + _config.MaxConsecutiveMissedShifts + ")";
+                                return BuildResult(null, LastDisarmReason, nowMs, disarmedThisTick: true);
+                            }
+                            return BuildResult(null, null, nowMs, disarmedThisTick: false);
+                        }
+                    }
+                    else
+                    {
+                        State = TcuState.ShiftInFlight;
+                        return BuildResult(null, null, nowMs, disarmedThisTick: false);
+                    }
                 }
             }
 
-            // 6. ETS2 Native Reverse (R) — stays armed, suspends forward auto scheduling, accepts paddle (e.g. R -> N)
+            // 6. ETS2 Native Reverse (R) — suspends forward auto scheduling (or disarms if configured), accepts paddle
             if (tel.EngineGear < 0)
             {
+                if (policy.NeutralReverseAutoAction == SafetyPolicyAction.Disarmed)
+                {
+                    Disarm("Reverse gear (configured to disarm)");
+                    return BuildResult(null, "Reverse gear (configured to disarm)", nowMs, disarmedThisTick: true);
+                }
                 State = TcuState.ReverseHold;
                 ShiftRequest revCmd = EvaluatePaddleRequest(tel, input, nowMs);
                 return BuildResult(revCmd, null, nowMs, disarmedThisTick: false);
             }
 
-            // 7. ETS2 Native Neutral (N) — stays armed, suspends auto scheduling, accepts paddle (N -> 1 or N -> R)
+            // 7. ETS2 Native Neutral (N) — suspends auto scheduling (or disarms if configured), accepts paddle
             if (tel.EngineGear == 0)
             {
+                if (policy.NeutralReverseAutoAction == SafetyPolicyAction.Disarmed)
+                {
+                    Disarm("Neutral gear (configured to disarm)");
+                    return BuildResult(null, "Neutral gear (configured to disarm)", nowMs, disarmedThisTick: true);
+                }
                 State = TcuState.NeutralHold;
                 ShiftRequest neutCmd = EvaluatePaddleRequest(tel, input, nowMs);
                 return BuildResult(neutCmd, null, nowMs, disarmedThisTick: false);
@@ -232,7 +387,7 @@ namespace VirtualTCU.Core
             }
             _prevThrottle = input.ThrottleNormalized;
 
-            // 8. Manual Mode (M)
+            // 8. Manual Mode (M) — independent of automatic scheduling policies
             if (Mode == DrivingMode.M)
             {
                 State = TcuState.ManualMode;
@@ -251,6 +406,12 @@ namespace VirtualTCU.Core
                 _manualOverrideUntilMs = nowMs + _config.ManualOverrideTimeoutMs;
                 State = TcuState.ManualOverride;
                 return BuildResult(paddleInAuto, null, nowMs);
+            }
+
+            if (suspendAutoOnly)
+            {
+                State = TcuState.SafeStandby;
+                return BuildResult(null, _activeWarningMessage, nowMs, disarmedThisTick: false);
             }
 
             if (nowMs < _manualOverrideUntilMs)
@@ -281,18 +442,15 @@ namespace VirtualTCU.Core
             return BuildResult(autoCmd, null, nowMs);
         }
 
-        private string EvaluateSafetyInterlocks(TelemetrySnapshot tel, InputSnapshot input, bool isTargetForeground, long nowMs)
+        private string EvaluateMandatoryInterlocks(TelemetrySnapshot tel, InputSnapshot input, long nowMs)
         {
             if (!tel.IsConnected) return "Telemetry disconnected";
-            if (tel.GamePaused) return "Game paused";
-            if (tel.FreshnessAgeMs(nowMs) > _config.TelemetryStaleTimeoutMs)
+            if (!tel.GamePaused && tel.FreshnessAgeMs(nowMs) > _config.TelemetryStaleTimeoutMs)
                 return "Telemetry stale (" + tel.FreshnessAgeMs(nowMs) + " ms)";
             if (!string.Equals(tel.ShifterType, "manual", StringComparison.OrdinalIgnoreCase))
                 return "Incompatible shifter_type='" + tel.ShifterType + "' (Sequential 'manual' required)";
-            if (!tel.EngineEnabled) return "Engine off";
             if (!tel.IsValidVehicleData()) return "Invalid vehicle telemetry";
-            if (!input.IsConnected) return "Rampage V900-S disconnected";
-            if (!_config.DryRunMode && !isTargetForeground) return "ETS2 is not foreground window";
+            if (!input.IsConnected) return "Wheel controller disconnected";
             return null;
         }
 
@@ -400,12 +558,15 @@ namespace VirtualTCU.Core
 
         private ShiftRequest EvaluateAutomaticShift(TelemetrySnapshot tel, InputSnapshot input, ModeCalibration cal, long nowMs)
         {
+            SafetyPolicySettings policy = _config.SafetyPolicy ?? SafetyPolicySettings.CreateDefault();
+            int effectiveCooldownMs = (policy.AutoGearCooldownMs > 0) ? policy.AutoGearCooldownMs : cal.MinShiftCooldownMs;
             long elapsed = nowMs - _lastShiftCompletedMs;
-            if (elapsed < cal.MinShiftCooldownMs) return null;
+            if (elapsed < effectiveCooldownMs) return null;
 
             float rpmNorm = ComputeNormalizedRpm(tel);
             float throttle = input.ThrottleNormalized;
             float brake = input.BrakeNormalized;
+            float minSpeedMps = Math.Max(0f, policy.MinAutoShiftSpeedKmh / 3.6f);
 
             // Interpolate upshift threshold from throttle demand
             float upThreshold = InterpolateUpshiftNorm(cal, throttle);
@@ -418,9 +579,10 @@ namespace VirtualTCU.Core
             bool upshiftLocked = (_lastShiftDirection == ShiftDirection.Down && elapsed < cal.OppositeDirectionLockoutMs);
             bool retained = (nowMs < _throttleLiftRetentionUntilMs) || (nowMs < _kickdownRetentionUntilMs && throttle >= 0.65f);
 
-            if (!upshiftLocked && !retained
+            if (policy.AllowAutoUpshift
+                && !upshiftLocked && !retained
                 && tel.EngineGear < tel.ForwardGearCount
-                && tel.SpeedMps > 1.0f
+                && tel.SpeedMps >= minSpeedMps
                 && rpmNorm >= upThreshold)
             {
                 return IssueRequest(ShiftDirection.Up, tel.EngineGear, tel.EngineGear + 1,
@@ -433,7 +595,8 @@ namespace VirtualTCU.Core
             bool brakingDemand = (brake > 0.20f) || tel.MotorBrake || (tel.RetarderLevel > 0);
             float downThreshold = brakingDemand ? cal.DownshiftBrakingNorm : cal.DownshiftCoastNorm;
 
-            if (!downshiftLocked
+            if (policy.AllowAutoDownshift
+                && !downshiftLocked
                 && tel.EngineGear > 1
                 && rpmNorm <= downThreshold
                 && !WouldOverRev(tel, tel.EngineGear - 1, 0.88f))
@@ -513,6 +676,7 @@ namespace VirtualTCU.Core
             {
                 _lastVehicleKey = key;
                 _profile = VehicleProfile.CreateForVehicle(tel.RpmLimit, tel.ForwardGearCount, tel.TruckName);
+                ApplyScheduleToActiveProfile();
                 EstimatedIdleRpm = _profile.DefaultIdleRpm;
                 _learnedGearK.Clear();
                 _inFlightRequest = null;
@@ -668,7 +832,11 @@ namespace VirtualTCU.Core
                 DisarmedThisTick = disarmedThisTick,
                 EstimatedIdleRpm = EstimatedIdleRpm,
                 KickdownActive = (State == TcuState.KickdownActive),
-                ManualOverrideRemainingMs = (int)Math.Max(0, _manualOverrideUntilMs - nowMs)
+                ManualOverrideRemainingMs = (int)Math.Max(0, _manualOverrideUntilMs - nowMs),
+                ConsecutiveMissedShifts = _consecutiveMissedShifts,
+                MaxConsecutiveMissedShifts = _config.MaxConsecutiveMissedShifts,
+                ActiveWarningMessage = _activeWarningMessage,
+                SuspendedReason = _suspendedReason
             };
         }
     }

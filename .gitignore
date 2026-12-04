@@ -19,8 +19,9 @@ logs/
 config/virtualtcu.settings.json
 config/wheel_profiles/
 
-# Local Third-Party Staging Binaries
+# Local Third-Party Staging Binaries & Reference Repos
 prototypes/staging/
+D-INPUT_TEST_/
 
 # Secrets, Credentials & Signing Keys
 .env

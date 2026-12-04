@@ -14,6 +14,7 @@ namespace VirtualTCU.Core
     {
         DisarmedTelemetryOnly,
         SafeStandby,
+        Suspended,
         NeutralHold,
         ReverseHold,
         AutoDrive,
@@ -22,6 +23,23 @@ namespace VirtualTCU.Core
         ManualMode,
         ShiftInFlight,
         Faulted
+    }
+
+    public enum SafetyPolicyAction
+    {
+        Warning,
+        Suspended,
+        Disarmed,
+        Fault
+    }
+
+    public enum TelemetryHealthStatus
+    {
+        Connected,
+        Paused,
+        Stale,
+        Disconnected,
+        Unavailable
     }
 
     public enum ShiftDirection
@@ -35,6 +53,7 @@ namespace VirtualTCU.Core
     {
         None,
         DryRunLogged,
+        Dispatched,
         Verified,
         BlockedByInterlock,
         RejectedOverRev,
@@ -95,6 +114,15 @@ namespace VirtualTCU.Core
                 && EngineRpm >= 0f
                 && RpmLimit > 500f
                 && ForwardGearCount >= 2;
+        }
+
+        public TelemetryHealthStatus EvaluateHealth(long nowMs, int staleTimeoutMs)
+        {
+            if (!IsConnected) return TelemetryHealthStatus.Disconnected;
+            if (!IsValidVehicleData()) return TelemetryHealthStatus.Unavailable;
+            if (GamePaused) return TelemetryHealthStatus.Paused;
+            if (FreshnessAgeMs(nowMs) > staleTimeoutMs) return TelemetryHealthStatus.Stale;
+            return TelemetryHealthStatus.Connected;
         }
     }
 
@@ -223,12 +251,20 @@ namespace VirtualTCU.Core
         public double OverlayTop { get; set; }
         public double OverlayOpacity { get; set; }
 
+        // Stage C: Configurable Safety Policies (mandatory protections remain locked)
+        public SafetyPolicySettings SafetyPolicy { get; set; }
+
+        // Stage D: Configurable D & S Transmission Scheduling
+        public TransmissionScheduleSettings ScheduleSettings { get; set; }
+
         public static TcuConfig CreateSafeDefault()
         {
+            SafetyPolicySettings policy = SafetyPolicySettings.CreateDefault();
+            TransmissionScheduleSettings sched = TransmissionScheduleSettings.CreateDefault();
             return new TcuConfig
             {
                 TelemetryEndpointUrl = "http://127.0.0.1:38471/snapshot",
-                TelemetryStaleTimeoutMs = 400,
+                TelemetryStaleTimeoutMs = policy.TelemetryStaleTimeoutMs,
                 XInputSlot = 0,
                 PedalInnerDeadzone = 0.03f,
                 PedalOuterDeadzone = 0.02f,
@@ -253,7 +289,9 @@ namespace VirtualTCU.Core
                 InitialMode = DrivingMode.D,
                 OverlayLeft = 24,
                 OverlayTop = 24,
-                OverlayOpacity = 0.90
+                OverlayOpacity = 0.90,
+                SafetyPolicy = policy,
+                ScheduleSettings = sched
             };
         }
 
@@ -262,9 +300,154 @@ namespace VirtualTCU.Core
             TcuConfig cfg = CreateSafeDefault();
             cfg.DryRunMode = false;               // Live SendInput enabled AFTER explicit LB+RB ARM gesture
             cfg.InitialMode = DrivingMode.M;      // Start controlled live rollout in Manual (M) mode
-            cfg.MaxConsecutiveMissedShifts = 1;   // On any shift verification timeout in live mode -> stop & disarm
+            cfg.ShiftVerifyTimeoutMs = 1100;      // Accommodates ETS2 Neutral/Reverse & clutch engagement latency
+            cfg.MaxConsecutiveMissedShifts = 3;   // Fault after 3 consecutive genuinely dispatched missed shifts
+            cfg.SafetyPolicy.ShiftConfirmTimeoutMs = 1100;
+            cfg.SafetyPolicy.MissedShiftFaultThreshold = 3;
             return cfg;
         }
+    }
+
+    public sealed class SafetyPolicySettings
+    {
+        // Mandatory protections — ALWAYS true, cannot be disabled via UI or config
+        public bool MandatoryForegroundProtection { get { return true; } }
+        public bool MandatoryTelemetryIntegrity { get { return true; } }
+        public bool MandatoryTelemetryStaleGuard { get { return true; } }
+        public bool MandatoryInputDeviceIntegrity { get { return true; } }
+        public bool MandatoryShifterCompatibility { get { return true; } }
+        public bool MandatoryEmergencyDisarm { get { return true; } }
+
+        // Configurable non-critical policies
+        public SafetyPolicyAction GamePausedAction { get; set; }
+        public SafetyPolicyAction EngineOffAction { get; set; }
+        public SafetyPolicyAction FocusLostAction { get; set; }
+        public SafetyPolicyAction NonCriticalConditionAction { get; set; }
+        public SafetyPolicyAction NeutralReverseAutoAction { get; set; }
+
+        public int MissedShiftFaultThreshold { get; set; }
+        public int ShiftConfirmTimeoutMs { get; set; }
+        public int TelemetryStaleTimeoutMs { get; set; }
+
+        public bool AllowAutoUpshift { get; set; }
+        public bool AllowAutoDownshift { get; set; }
+        public float MinAutoShiftSpeedKmh { get; set; }
+        public int AutoGearCooldownMs { get; set; }
+
+        public static SafetyPolicySettings CreateDefault()
+        {
+            return new SafetyPolicySettings
+            {
+                GamePausedAction = SafetyPolicyAction.Disarmed,
+                EngineOffAction = SafetyPolicyAction.Disarmed,
+                FocusLostAction = SafetyPolicyAction.Disarmed,
+                NonCriticalConditionAction = SafetyPolicyAction.Warning,
+                NeutralReverseAutoAction = SafetyPolicyAction.Suspended,
+                MissedShiftFaultThreshold = 3,
+                ShiftConfirmTimeoutMs = 1100,
+                TelemetryStaleTimeoutMs = 400,
+                AllowAutoUpshift = true,
+                AllowAutoDownshift = true,
+                MinAutoShiftSpeedKmh = 3.6f,
+                AutoGearCooldownMs = 0
+            };
+        }
+
+        public SafetyPolicySettings CloneAndClamp()
+        {
+            SafetyPolicySettings copy = new SafetyPolicySettings
+            {
+                GamePausedAction = (GamePausedAction == SafetyPolicyAction.Fault) ? SafetyPolicyAction.Disarmed : GamePausedAction,
+                EngineOffAction = (EngineOffAction == SafetyPolicyAction.Fault) ? SafetyPolicyAction.Disarmed : EngineOffAction,
+                // FocusLost can ONLY be Suspended or Disarmed — NEVER Warning (live input must always be blocked!)
+                FocusLostAction = (FocusLostAction == SafetyPolicyAction.Suspended) ? SafetyPolicyAction.Suspended : SafetyPolicyAction.Disarmed,
+                NonCriticalConditionAction = (NonCriticalConditionAction == SafetyPolicyAction.Suspended) ? SafetyPolicyAction.Suspended : SafetyPolicyAction.Warning,
+                NeutralReverseAutoAction = (NeutralReverseAutoAction == SafetyPolicyAction.Disarmed) ? SafetyPolicyAction.Disarmed : SafetyPolicyAction.Suspended,
+                MissedShiftFaultThreshold = ClampInt(MissedShiftFaultThreshold, 1, 10),
+                ShiftConfirmTimeoutMs = ClampInt(ShiftConfirmTimeoutMs, 400, 2500),
+                TelemetryStaleTimeoutMs = ClampInt(TelemetryStaleTimeoutMs, 300, 1500),
+                AllowAutoUpshift = AllowAutoUpshift,
+                AllowAutoDownshift = AllowAutoDownshift,
+                MinAutoShiftSpeedKmh = ClampFloat(MinAutoShiftSpeedKmh, 0f, 30f),
+                AutoGearCooldownMs = (AutoGearCooldownMs <= 0) ? 0 : ClampInt(AutoGearCooldownMs, 150, 2000)
+            };
+            return copy;
+        }
+
+        private static int ClampInt(int v, int min, int max) { return v < min ? min : (v > max ? max : v); }
+        private static float ClampFloat(float v, float min, float max) { return v < min ? min : (v > max ? max : v); }
+    }
+
+    public sealed class TransmissionScheduleSettings
+    {
+        // D (Drive) mode normalized RPM thresholds (0.0 = idle, 1.0 = redline)
+        public float DriveUpshiftLightNorm { get; set; }
+        public float DriveUpshiftHeavyNorm { get; set; }
+        public float DriveDownshiftCoastNorm { get; set; }
+        public float DriveDownshiftBrakingNorm { get; set; }
+        public float DriveDownshiftHysteresisNorm { get; set; }
+        public int DriveCooldownMs { get; set; }
+
+        // S (Sport) mode normalized RPM thresholds
+        public float SportUpshiftLightNorm { get; set; }
+        public float SportUpshiftHeavyNorm { get; set; }
+        public float SportDownshiftCoastNorm { get; set; }
+        public float SportDownshiftBrakingNorm { get; set; }
+        public float SportDownshiftHysteresisNorm { get; set; }
+        public int SportCooldownMs { get; set; }
+
+        public static TransmissionScheduleSettings CreateDefault()
+        {
+            return new TransmissionScheduleSettings
+            {
+                DriveUpshiftLightNorm = 0.46f,
+                DriveUpshiftHeavyNorm = 0.80f,
+                DriveDownshiftCoastNorm = 0.22f,
+                DriveDownshiftBrakingNorm = 0.32f,
+                DriveDownshiftHysteresisNorm = 0.00f,
+                DriveCooldownMs = 450,
+
+                SportUpshiftLightNorm = 0.60f,
+                SportUpshiftHeavyNorm = 0.90f,
+                SportDownshiftCoastNorm = 0.34f,
+                SportDownshiftBrakingNorm = 0.48f,
+                SportDownshiftHysteresisNorm = 0.00f,
+                SportCooldownMs = 300
+            };
+        }
+
+        public TransmissionScheduleSettings CloneAndClamp()
+        {
+            float dUpL = ClampF(DriveUpshiftLightNorm, 0.30f, 0.85f);
+            float dUpH = ClampF(DriveUpshiftHeavyNorm, Math.Min(0.95f, dUpL + 0.05f), 0.95f);
+            float dDnC = ClampF(DriveDownshiftCoastNorm, 0.10f, Math.Max(0.12f, dUpL - 0.10f));
+            float dDnB = ClampF(DriveDownshiftBrakingNorm, dDnC, Math.Max(dDnC, dUpL - 0.05f));
+
+            float sUpL = ClampF(SportUpshiftLightNorm, 0.35f, 0.90f);
+            float sUpH = ClampF(SportUpshiftHeavyNorm, Math.Min(0.96f, sUpL + 0.05f), 0.96f);
+            float sDnC = ClampF(SportDownshiftCoastNorm, 0.15f, Math.Max(0.16f, sUpL - 0.10f));
+            float sDnB = ClampF(SportDownshiftBrakingNorm, sDnC, Math.Max(sDnC, sUpL - 0.05f));
+
+            return new TransmissionScheduleSettings
+            {
+                DriveUpshiftLightNorm = dUpL,
+                DriveUpshiftHeavyNorm = dUpH,
+                DriveDownshiftCoastNorm = dDnC,
+                DriveDownshiftBrakingNorm = dDnB,
+                DriveDownshiftHysteresisNorm = ClampF(DriveDownshiftHysteresisNorm, 0.00f, 0.20f),
+                DriveCooldownMs = ClampI(DriveCooldownMs, 150, 2000),
+
+                SportUpshiftLightNorm = sUpL,
+                SportUpshiftHeavyNorm = sUpH,
+                SportDownshiftCoastNorm = sDnC,
+                SportDownshiftBrakingNorm = sDnB,
+                SportDownshiftHysteresisNorm = ClampF(SportDownshiftHysteresisNorm, 0.00f, 0.20f),
+                SportCooldownMs = ClampI(SportCooldownMs, 150, 2000)
+            };
+        }
+
+        private static int ClampI(int v, int min, int max) { return v < min ? min : (v > max ? max : v); }
+        private static float ClampF(float v, float min, float max) { return v < min ? min : (v > max ? max : v); }
     }
 
     public sealed class ShiftRequest
@@ -274,6 +457,8 @@ namespace VirtualTCU.Core
         public int TargetGear { get; set; }
         public string Reason { get; set; }
         public long RequestedAtMs { get; set; }
+        public long DispatchedAtMs { get; set; }
+        public bool WasDispatched { get; set; }
     }
 
     public sealed class ShiftLogEntry
@@ -311,5 +496,9 @@ namespace VirtualTCU.Core
         public float EstimatedIdleRpm { get; set; }
         public bool KickdownActive { get; set; }
         public int ManualOverrideRemainingMs { get; set; }
+        public int ConsecutiveMissedShifts { get; set; }
+        public int MaxConsecutiveMissedShifts { get; set; }
+        public string ActiveWarningMessage { get; set; }
+        public string SuspendedReason { get; set; }
     }
 }
