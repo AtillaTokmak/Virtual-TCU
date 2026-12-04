@@ -1255,17 +1255,17 @@ namespace VirtualTCU.Tests
             tcu.SetMode(DrivingMode.D);
             tcu.Arm();
 
-            // Simulate low throttle (10%) at 1350 RPM in Gear 1 (norm=0.48 >= 0.46 light threshold):
-            // Predicted landing in Gear 2 = 1350 / 1.48 = 912 RPM (norm=0.22 < 0.26 safe landing) -> MUST HOLD Gear 1 (no 1-2 hunting!)
-            TcuTickResult rHold = tcu.Tick(MakeReadyTelemetry(1, 1350f, 5.5f, 1000), MakeInput(0.10f, 0f, 0f, false, false), true, 1000);
+            // Simulate low throttle (10%) at 1230 RPM in Gear 1 (norm=0.41 >= 0.40 light threshold):
+            // Predicted landing in Gear 2 = 1230 / 1.48 = 831 RPM (norm=0.17 < 0.19 safe landing) -> MUST HOLD Gear 1 (no 1-2 hunting!)
+            TcuTickResult rHold = tcu.Tick(MakeReadyTelemetry(1, 1230f, 5.5f, 1000), MakeInput(0.10f, 0f, 0f, false, false), true, 1000);
             Assert(rHold.ShiftCommand == null, "Must hold Gear 1 when predicted Gear 2 landing RPM would fall into downshift zone");
 
             // At zero throttle (1%) coasting, must NOT phantom-upshift
             TcuTickResult rCoast = tcu.Tick(MakeReadyTelemetry(1, 1600f, 7.0f, 1200), MakeInput(0.01f, 0f, 0f, false, false), true, 1200);
             Assert(rCoast.ShiftCommand == null, "Must not auto-upshift at near-zero throttle below 82% RPM");
 
-            // At 10% throttle and 1580 RPM (predicted landing 1068 RPM, norm=0.31 >= 0.26) -> cleanly upshifts 1 -> 2!
-            TcuTickResult rClean = tcu.Tick(MakeReadyTelemetry(1, 1580f, 7.0f, 1400), MakeInput(0.10f, 0f, 0f, false, false), true, 1400);
+            // At 10% throttle and 1420 RPM (predicted landing 959 RPM, norm=0.25 >= 0.19) -> cleanly upshifts 1 -> 2!
+            TcuTickResult rClean = tcu.Tick(MakeReadyTelemetry(1, 1420f, 7.0f, 1400), MakeInput(0.10f, 0f, 0f, false, false), true, 1400);
             Assert(rClean.ShiftCommand != null && rClean.ShiftCommand.Direction == ShiftDirection.Up,
                 "Must cleanly upshift once predicted landing RPM is safely above downshift zone");
         }

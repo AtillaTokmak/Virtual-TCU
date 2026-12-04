@@ -187,33 +187,33 @@ namespace VirtualTCU.Core
                 AntiStallMarginRpm = 80f,
                 DriveMode = new ModeCalibration
                 {
-                    UpshiftLightThrottleNorm = 0.46f,
-                    UpshiftMediumThrottleNorm = 0.62f,
-                    UpshiftHeavyThrottleNorm = 0.80f,
-                    DownshiftCoastNorm = 0.16f,
-                    DownshiftBrakingNorm = 0.30f,
-                    MinShiftCooldownMs = 550,
-                    OppositeDirectionLockoutMs = 2200,
+                    UpshiftLightThrottleNorm = 0.40f,
+                    UpshiftMediumThrottleNorm = 0.58f,
+                    UpshiftHeavyThrottleNorm = 0.76f,
+                    DownshiftCoastNorm = 0.15f,
+                    DownshiftBrakingNorm = 0.28f,
+                    MinShiftCooldownMs = 500,
+                    OppositeDirectionLockoutMs = 1800,
                     GearRetentionMs = 800,
-                    KickdownThrottleThreshold = 0.92f,
-                    KickdownRapidRatePerSec = 4.0f,
-                    KickdownMaxLandingNorm = 0.76f,
-                    KickdownCooldownMs = 2500
+                    KickdownThrottleThreshold = 0.85f,
+                    KickdownRapidRatePerSec = 3.5f,
+                    KickdownMaxLandingNorm = 0.85f,
+                    KickdownCooldownMs = 1500
                 },
                 SportMode = new ModeCalibration
                 {
-                    UpshiftLightThrottleNorm = 0.60f,
-                    UpshiftMediumThrottleNorm = 0.76f,
-                    UpshiftHeavyThrottleNorm = 0.90f,
-                    DownshiftCoastNorm = 0.28f,
-                    DownshiftBrakingNorm = 0.44f,
+                    UpshiftLightThrottleNorm = 0.56f,
+                    UpshiftMediumThrottleNorm = 0.72f,
+                    UpshiftHeavyThrottleNorm = 0.88f,
+                    DownshiftCoastNorm = 0.26f,
+                    DownshiftBrakingNorm = 0.42f,
                     MinShiftCooldownMs = 350,
-                    OppositeDirectionLockoutMs = 1600,
-                    GearRetentionMs = 1800,
-                    KickdownThrottleThreshold = 0.88f,
-                    KickdownRapidRatePerSec = 3.0f,
-                    KickdownMaxLandingNorm = 0.84f,
-                    KickdownCooldownMs = 1500
+                    OppositeDirectionLockoutMs = 1400,
+                    GearRetentionMs = 1500,
+                    KickdownThrottleThreshold = 0.78f,
+                    KickdownRapidRatePerSec = 2.5f,
+                    KickdownMaxLandingNorm = 0.88f,
+                    KickdownCooldownMs = 1100
                 }
             };
         }
@@ -400,17 +400,17 @@ namespace VirtualTCU.Core
         {
             return new TransmissionScheduleSettings
             {
-                DriveUpshiftLightNorm = 0.46f,
-                DriveUpshiftHeavyNorm = 0.80f,
-                DriveDownshiftCoastNorm = 0.16f,
-                DriveDownshiftBrakingNorm = 0.30f,
+                DriveUpshiftLightNorm = 0.40f,
+                DriveUpshiftHeavyNorm = 0.76f,
+                DriveDownshiftCoastNorm = 0.15f,
+                DriveDownshiftBrakingNorm = 0.28f,
                 DriveDownshiftHysteresisNorm = 0.00f,
-                DriveCooldownMs = 550,
+                DriveCooldownMs = 500,
 
-                SportUpshiftLightNorm = 0.60f,
-                SportUpshiftHeavyNorm = 0.90f,
-                SportDownshiftCoastNorm = 0.28f,
-                SportDownshiftBrakingNorm = 0.44f,
+                SportUpshiftLightNorm = 0.56f,
+                SportUpshiftHeavyNorm = 0.88f,
+                SportDownshiftCoastNorm = 0.26f,
+                SportDownshiftBrakingNorm = 0.42f,
                 SportDownshiftHysteresisNorm = 0.00f,
                 SportCooldownMs = 350
             };

@@ -534,8 +534,8 @@ namespace VirtualTCU.Core
             if (nowMs - _lastShiftCompletedMs < cal.MinShiftCooldownMs) return null;
 
             bool deepThrottle = input.ThrottleNormalized >= cal.KickdownThrottleThreshold;
-            bool rapidStab = (Mode == DrivingMode.S)
-                          && input.ThrottleNormalized >= 0.75f
+            float rapidMinThrottle = (Mode == DrivingMode.S) ? 0.65f : 0.75f;
+            bool rapidStab = input.ThrottleNormalized >= rapidMinThrottle
                           && input.ThrottleRatePerSec >= cal.KickdownRapidRatePerSec;
 
             if (!deepThrottle && !rapidStab) return null;
@@ -544,9 +544,9 @@ namespace VirtualTCU.Core
             if (WouldOverRev(tel, candidateGear, cal.KickdownMaxLandingNorm))
                 return null;
 
-            // Also ensure we are not already high in the current gear's RPM band
+            // Also ensure we are not already near the top of the current gear's RPM band
             float rpmNorm = ComputeNormalizedRpm(tel);
-            if (rpmNorm > 0.74f) return null;
+            if (rpmNorm > 0.78f) return null;
 
             _lastKickdownMs = nowMs;
             _kickdownRetentionUntilMs = nowMs + cal.GearRetentionMs;
@@ -586,7 +586,7 @@ namespace VirtualTCU.Core
                 && tel.EngineGear < tel.ForwardGearCount
                 && tel.SpeedMps >= minSpeedMps
                 && rpmNorm >= upThreshold
-                && WouldUpshiftLandSafelyAboveDownshift(tel, tel.EngineGear + 1, cal))
+                && (rpmNorm >= (upThreshold + 0.12f) || WouldUpshiftLandSafelyAboveDownshift(tel, tel.EngineGear + 1, cal)))
             {
                 return IssueRequest(ShiftDirection.Up, tel.EngineGear, tel.EngineGear + 1,
                     string.Format("{0} upshift (RPM={1:F0}, norm={2:F2}>={3:F2})", Mode, tel.EngineRpm, rpmNorm, upThreshold),
@@ -636,8 +636,8 @@ namespace VirtualTCU.Core
             }
 
             float predictedNextNorm = (predictedNextRpm - EstimatedIdleRpm) / span;
-            float minSafeLandingNorm = cal.DownshiftCoastNorm + 0.10f;
-            float minSafeLandingRpm = EstimatedIdleRpm + 200f;
+            float minSafeLandingNorm = cal.DownshiftCoastNorm + 0.04f;
+            float minSafeLandingRpm = EstimatedIdleRpm + 140f;
             return predictedNextNorm >= minSafeLandingNorm && predictedNextRpm >= minSafeLandingRpm;
         }
 
